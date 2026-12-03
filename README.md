@@ -139,6 +139,37 @@ ratio is undefined there). Don't confuse `sci` with `fragility()`'s own `concent
 a property of the *decision* (the champion's own margin concentrated in one period) — a panel can
 score high on one and low on the other.
 
+### Gotchas: choosing the right field
+
+The raw diagnostics answer slightly different questions, and a few look similar enough to mix up.
+If you only read one thing, prefer `report()` — it composes them correctly. Otherwise:
+
+- **`concentration` vs `concentration_share`.** `fragility()['concentration']` is `c1 / net_margin`
+  (the largest single period's contribution as a multiple of the champion's *net* winning margin, so
+  it can exceed 1 — ">1 means one period outweighs the whole margin"). The separately exported
+  `concentration_share()` is `c1 / Σ|c|` (that same period's share of *total absolute* contribution,
+  always in `(0, 1]`). They are different formulas **and** computed against different opponents (see
+  next bullet), so `concentration_share(panel)` is **not** equal to `fragility(panel)['concentration']`.
+- **"Binding opponent" is defined two different ways.** `decision_breakdown()` / `fragility()`'s
+  `k_star` and `concentration_share()` / `pivot_agreement()` all bind against the **fewest-deletions**
+  rival — they differ only in how a `k_star` *tie* is broken (`decision_breakdown` takes the
+  alphabetically-first tied rival; `concentration_share` takes the largest-margin one), so they pick
+  the **same** opponent unless there is a `k_star` tie. `resolution_report()` /
+  `minimum_detectable_edge()` / `mcb_bound()` use a genuinely different rule: the **closest-pooled-mean**
+  rival. So on a panel where a `k_star` tie breaks differently, `report()`'s PIVOT line can show the
+  `decision_breakdown` rival's periods next to a `concentration_share` number computed against a
+  *different* rival. Don't attribute one number to the other's opponent; if you need them aligned, call
+  the functions directly and inspect each `binding_opponent` / `binding_rival`.
+- **`mcs()` returns column indices; `model_confidence_set()` returns model names.** Both return
+  `(survivors, p)`, so swapping them unpacks cleanly but silently changes what `survivors` means.
+  Use `model_confidence_set()` with a `{model: array}` dict for names; `mcs()` takes a raw **T × K**
+  array (periods as rows — it now warns if you pass it transposed).
+- **`None` means "undetermined", not `False`.** `fragility()['fragile']` is `None` unless you supply
+  an exchangeable null via `benchmark=` (the field is otherwise retired in favour of
+  `report()`/`resolution_report()`); `prop22_certifies()` returns `None` both when there is nothing
+  to certify (`k ≤ 0`) and when the winner is maximally robust (`k ≥ T`). Test these with
+  `is None`, never a bare truthiness check.
+
 ### Command line
 
 `python -m selection_fragility compare` gates a CI/pipeline promotion step without writing any
@@ -339,7 +370,7 @@ each from actually building and running the scenario against real code, not spec
 ## Multiplicity across many independent panels
 
 If you run this tool across many independent panels or series in one batch — many states, many SKUs, many
-regions, the production pattern this package has been validated at — **each panel's "identified" verdict is
+regions, the batch pattern this package is designed for (and simulated against) — **each panel's "identified" verdict is
 computed in total isolation, with no awareness of how many others are being run alongside it.** On a batch of
 genuinely null panels (no real signal in any of them), some fraction will still read "identified" from noise
 alone, at a rate well above any single panel's own nominal level — a 40-panel simulation with no true signal

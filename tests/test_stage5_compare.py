@@ -37,6 +37,49 @@ class TestCompare:
         assert r.champion_changed is False
         assert r.act is False
 
+    def test_swapped_argument_guards_e2_e3(self):
+        """E2/E3 parity (2026-12-02): compare() refuses args passed in the wrong order -- `current`
+        must be the LATER run. E2 = positional current with FEWER periods; E3 = labelled current a
+        strict subset of previous with no new period. Both say "wrong order". The E3 `missing:` list
+        renders whole-valued float labels R-as.character-style (2015.0 -> "2015", not "2015.0"), the
+        6-agent-review whole-float finding. Legitimate rolling-window / superset / disjoint still run."""
+        base13 = _panel(seed=1, T=13, K=3)
+        base12 = _panel(seed=1, T=12, K=3)
+        # E2 positional: current (T=12) has fewer periods than previous (T=13)
+        with pytest.raises(ValueError, match="wrong order"):
+            compare(LossPanel.from_losses(base13), LossPanel.from_losses(base12))
+        # E3 labelled: current years a strict subset of previous, no new period
+        prev_y = LossPanel.from_losses(base13, labels=list(range(2001, 2014)))
+        curr_y = LossPanel.from_losses(base12, labels=list(range(2001, 2013)))
+        with pytest.raises(ValueError, match=r"strict subset of previous's \(missing: 2013\).*wrong order"):
+            compare(prev_y, curr_y)
+        # (The `missing:` list is str()-rendered; its byte-parity with R's as.character for exotic
+        # whole-float / huge-magnitude labels is a documented residual, folded into the systemic
+        # _r_echo/as.character emulation backlog -- not asserted here.)
+        # rolling window (drops oldest, adds newest) must NOT be refused
+        roll_prev = LossPanel.from_losses(base12, labels=list(range(2001, 2013)))
+        roll_curr = LossPanel.from_losses(base12, labels=list(range(2002, 2014)))
+        compare(roll_prev, roll_curr)  # must not raise
+
+    def test_seed_validated_after_model_set_check_matches_r(self):
+        """Guard-ORDER parity (2026-12-02): R validates seed deep inside .churn_base_rate, i.e. AFTER
+        the model-set-mismatch and losses checks, so a both-bad input (mismatched model sets AND a bad
+        seed) surfaces the MODEL-SET error first. Python used to validate seed up front and surface the
+        seed error first. Moved Python's seed check after _validate_losses (still before _run_mcs so a
+        bad seed with matching sets is not swallowed into mcs_error)."""
+        rng = np.random.default_rng(0)
+        prev = LossPanel.from_losses({"a": rng.normal(1, .2, 8), "b": rng.normal(1.1, .2, 8)})
+        mismatch = LossPanel.from_losses({"a": rng.normal(1, .2, 8), "c": rng.normal(1.1, .2, 8)})
+        good = LossPanel.from_losses({"a": rng.normal(1, .2, 8), "b": rng.normal(1.1, .2, 8)})
+        # both bad -> model-set mismatch wins (matches R's order)
+        with pytest.raises(ValueError, match="different model sets"):
+            compare(prev, mismatch, seed=-1)
+        # matching sets + bad seed -> the seed refusal still fires cleanly (not swallowed into mcs_error)
+        with pytest.raises(ValueError, match=r"\.churn_base_rate\(\): seed must be a single non-negative"):
+            compare(prev, good, seed=-1)
+        with pytest.raises(ValueError, match=r"seed must be a whole number; got 2\.5\."):
+            compare(prev, good, seed=2.5)
+
     def test_single_new_period_champion_reverts_check(self):
         L_base = _panel(seed=0, T=30, K=4, champion_edge=0.5)
         prev = LossPanel.from_losses(L_base)

@@ -34,7 +34,13 @@ print(f"  per-period (plurality): {d['per_period_winner']}   reversal={d['revers
 print(f"  k*                    : {d['k_star']}   (fewest periods to delete to flip the winner)")
 print(f"  concentration         : {d['concentration']:.2f}   (>1 => one period outweighs the whole net margin)")
 print(f"  responsible period(s) : {d['responsible']}")
-print(f"  winner_stability      : {d['winner_stability']:.2f}   fragile={d['fragile']}")
+print(f"  winner_stability      : {d['winner_stability']:.2f}   fragile={d['fragile']}   "
+      f"(fragile=None => UNDETERMINED: the calibrated verdict needs a null via benchmark=, and here the")
+print(f"                                                         MCS above is not even identified -- see the reading below)")
 
-print("\nReading: a k* of 1 with concentration > 1 and the shock year as the responsible period means the 'winner' is a")
-print("minority winner propped up by a single pivotal period -- exactly the fragility kstar is built to expose.")
+print("\nReading: k*=1 with concentration > 1 and the shock year as the responsible period are DESCRIPTIVE fragility")
+print("signals -- the pooled 'winner' rests on a single pivotal period. They are a combinatorial fact about the data,")
+print("NOT a calibrated test: the `fragile` verdict stays None until you supply an exchangeable null (benchmark=),")
+print("and on this panel the Model Confidence Set is not even identified (|MCS|=2). So the honest conclusion is the")
+print("one report() prints -- do not trust this 'winner'; the lead is not resolved at this sample size -- rather than")
+print("a confident 'it is fragile'. That gap between a nominal winner and a defensible one is exactly what k* exposes.")

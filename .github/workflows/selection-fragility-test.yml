@@ -28,6 +28,8 @@ on:
   push: {}
   pull_request: {}
   workflow_dispatch: {}
+  schedule:
+    - cron: "0 6 * * 1"   # weekly full run, including the slow parity cases
 
 jobs:
   install-and-test:
@@ -37,6 +39,7 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
         python-version: ["3.10", "3.11", "3.12", "3.13"]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -44,3 +47,47 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: pip install -e ".[test]"
       - run: pytest tests/ -v
+        env:
+          SF_PARITY_FULL: ${{ github.event_name == 'schedule' && '1' || '0' }}
+
+  # The parity fixtures are exact only under the library versions and the architecture they were
+  # built with (parity/fixtures/env.json), so the matrix above skips their tests (the harness
+  # self-tests and the manifest check still run there) and this job runs them with those versions
+  # pinned and SF_PARITY_STRICT=1. Required on arm64 macOS (the build architecture); advisory on
+  # x86_64 until exact summation (PARITY.md B1/B5) removes last-bit differences between machines.
+  parity-pinned:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r parity/tools/requirements-parity.txt
+      - run: pip install --no-deps -e .
+      - name: parity tests (advisory off macOS, as in the R workflow)
+        continue-on-error: ${{ matrix.os != 'macos-latest' }}
+        run: pytest tests/test_parity_panels.py tests/test_parity_cases.py tests/test_parity_behaviour.py -q -rs
+        env:
+          SF_PARITY_STRICT: "1"
+          SF_PARITY_FULL: ${{ github.event_name == 'schedule' && '1' || '0' }}
+
+  # The R/Python parity contract (parity/PARITY.md) requires the parity/ folder to be
+  # byte-identical in this repository and the R package's. A parity change is pushed to one
+  # repository before the other, and a branch is compared with the other repository's default
+  # branch, so on push and pull requests this check is advisory; the weekly and manual runs enforce it.
+  parity-folder-matches-r-repo:
+    runs-on: ubuntu-latest
+    continue-on-error: ${{ github.event_name != 'schedule' && github.event_name != 'workflow_dispatch' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: sudhanshurai360/selectionfragility
+          path: r-repo
+      - name: parity/ must be byte-identical in both repositories
+        run: diff -r -x large parity r-repo/parity

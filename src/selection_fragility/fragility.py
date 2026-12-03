@@ -29,7 +29,13 @@ score_multiseries.py also pass per-year observation counts. Equal weights are us
 social_choice.py's headline pass, flagship_fragility.py and combination_benchmark.py -- not by
 everything. A reader auditing weight sensitivity was told by this docstring that there was none.]
 """
+import math
+import numbers
+import warnings
+
 import numpy as np
+
+from ._exact import _scale_weights, _xmean, _xmedian, _xsum, _xwmean
 
 
 def _unwrap_panel(L, w):
@@ -41,8 +47,8 @@ def _unwrap_panel(L, w):
     for `report()` naturally tries it here too and got a confusing internal `AttributeError` instead
     of either working or a clear top-level message. Mirrors `resolution_report()`'s 2026-08-26 fix
     (same duck-type check, same w-from-panel-if-not-given rule) rather than inventing new behavior.
-    Call this FIRST, before any other operation on `L` -- `decision_breakdown`'s magnitude guard
-    calls `L.items()` before its own `_as_loss_dict(L)`, which would break on a raw `LossPanel`.
+    Call this FIRST, before any other operation on `L` (anything that iterates `L` as a dict would
+    break on a raw `LossPanel`).
     """
     if hasattr(L, "losses") and hasattr(L, "labels"):     # duck-typed LossPanel
         if w is None:
@@ -91,7 +97,7 @@ def _validate_losses(L, w=None):
     for m, v in L.items():
         try:
             a = np.asarray(v, float)
-        except (TypeError, ValueError) as e:
+        except (TypeError, ValueError, OverflowError) as e:   # OverflowError: an int beyond float range
             raise TypeError(f"model '{m}'s loss must be an array-like of numeric values; got "
                              f"{type(v).__name__} that could not be converted ({e}).") from e
         if a.ndim != 1 or a.size == 0:
@@ -103,40 +109,11 @@ def _validate_losses(L, w=None):
         if not np.all(np.isfinite(a)):
             raise ValueError(f"model '{m}' has non-finite loss values (NaN/inf). Drop or impute those periods before "
                              f"calling -- a single NaN silently poisons the pooled mean and the selected winner.")
+        _check_loss_magnitude(a, f"model '{m}'")
     if w is not None:
-        # FIXED 2026-09-10 (round-6 stress-review, error_message_quality lens): same gap as L above
-        # -- a bare `np.asarray(w, float)` let a realistic weights mistake (a dict, a list with one
-        # bad string) escape as a raw numpy TypeError/ValueError naming neither "weights" nor this
-        # function.
-        try:
-            wa = np.asarray(w, float)
-        except (TypeError, ValueError) as e:
-            raise TypeError(f"weights must be an array-like of numeric values; got {type(w).__name__} "
-                             f"that could not be converted ({e}).") from e
-        if wa.size != T or not np.all(np.isfinite(wa)):
-            raise ValueError(f"weights must be finite and of length {T}; got length {wa.size}.")
-        # FIXED 2026-08-26 (independent ML-engineer review, cross-package consistency lens): this
-        # was the only weight gate `pooled_winner`, `winner_stability`, `decision_breakdown` and
-        # `fragility()` actually pass through (all four call `_validate_losses(L, w)` directly on
-        # a raw array, not via LossPanel) -- it checked finiteness only, not sign. `panel.py`'s
-        # `_validate_weights` (the gate every LossPanel-built call already goes through) has
-        # rejected negative weights since 2026-08-17 with this exact message; the raw-array entry
-        # points above silently accepted them instead, e.g. `pooled_winner(L, w=[-1, 1, 1, 1])`
-        # returned a confident answer with no error, and `winner_stability` on the same weights
-        # either did the same or crashed later inside `np.average` with an opaque "weights sum to
-        # zero" message on some resamples -- neither is a validation error at the source. Verified
-        # directly on both before this fix.
-        if np.any(wa < 0):
-            raise ValueError("weights must not contain negative values -- weights are observation "
-                              "counts, not signed contributions.")
-        # FIXED 2026-08-26 (round-2 strict-code-correctness review): the negative-weight guard
-        # above closed one gap in this same fix, but an all-zero weight vector still sailed
-        # through it (all-finite, none negative) and crashed later inside `np.average` with a
-        # bare, opaque `ZeroDivisionError: Weights sum to zero, can't be normalized` -- not a
-        # validation error at the source, and inconsistent with `panel.py`'s `_validate_weights`,
-        # which has rejected this exact case with a clear domain message since 2026-08-17.
-        if np.all(wa == 0):
-            raise ValueError("weights are all zero; at least one period must carry positive weight.")
+        # E21 (parity/PARITY.md section 8.4): the one shared weight helper, given the raw weights.
+        from .panel import _validate_weights
+        _validate_weights(w, T)
     return T
 
 
@@ -145,51 +122,11 @@ def pooled_winner(L: dict, w=None):
     L, w = _unwrap_panel(L, w)
     L = _as_loss_dict(L)
     T = _validate_losses(L, w)
-    w = np.ones(T) if w is None else w
-    w = np.asarray(w, float)
-    means = {m: float(np.average(np.asarray(L[m], float), weights=w)) for m in L}
-    best = min(means.values())
-    # Ties resolve by sorted model name, not dict insertion order -- the latter is a property of how the
-    # caller built the dict, not of the data.
-    #
-    # DEGENERATE-TIE FLOOR. FIXED 2026-08-27 (round-6 review, independently found and reproduced by 6+
-    # reviewers). np.average(x, weights=w) computes sum(w*x)/sum(w) -- mathematically invariant to any
-    # positive rescaling of w, since the scale cancels in the ratio. But it is NOT float64-invariant: the
-    # numerator is a literal sum of w-scaled terms, and non-associative floating-point addition can land a
-    # few ULPs off depending on w's magnitude even though the true ratio is identical. Verified directly:
-    # L={'m0':[0,0,2,2.125],'m1':[0,0,0,4.125]} (exactly tied, mean 1.03125 for both) gives IDENTICAL means
-    # at w=1e-3/1/1e3/1e6/1e12 but a 2.22e-16 (one machine-epsilon) residual at w=1e-6 -- enough to flip
-    # which name compares smaller under exact float equality, so `pooled_winner` silently reported a
-    # DIFFERENT model as "the winner" purely from the caller's choice of weight units (e.g. reporting
-    # observation counts as "per day" vs "per week"). Comparing against exact equality is the bug, the same
-    # class already fixed twice elsewhere in this module (breakdown_number's degenerate-margin floor,
-    # decision_breakdown's weight-scale invariance) but in a third, independent location neither of those
-    # fixes touches. Same `_MARGIN_REL_FLOOR` relative-floor discipline applied here: any mean within
-    # `_MARGIN_REL_FLOOR * _loss_scale(L)` of the true minimum is a genuine tie (not a real ranking), broken
-    # by name like every other tie in this module -- not by weight-scale-dependent rounding noise. No
-    # `wscale` term is needed (unlike breakdown_number's raw, un-normalized running margin): the ratio
-    # np.average returns is already loss-scale magnitude regardless of w's scale, confirmed above.
-    #
-    # PER-PAIR SCALE. FIXED 2026-09-02 (round-2 10-agent review, CONFIRMED CRITICAL). The floor above was
-    # correct in kind but wrong in scope: `_loss_scale(L)` averages |loss| over EVERY model, so a single
-    # large-magnitude column (a mixed-units panel -- e.g. one model scored in raw dollars alongside others
-    # scored in MASE) inflates `tol` for every unrelated pair, and a genuinely worse model that happens to
-    # sort earlier is returned as the winner. Reproduced: L={'z_best':1.000+n,'a_worse':1.001+n,
-    # 'dollars':5e9} with z_best strictly better in ALL 12 periods returns 'a_worse'. Downstream this
-    # produced a self-contradictory report() (a model marked both "(champion)" and "excluded", |MCS|=1
-    # naming a different model) and a NEGATIVE observed_edge/mcb_bound, violating mcb_bound's own
-    # documented invariant. This is the SAME whole-panel-vs-per-pair defect already fixed twice in this
-    # package -- fragility()'s concentration/degenerate floor (2026-08-27) and identify._run_mcs's jitter
-    # (2026-08-26) -- in a third location neither fix reached, because pooled_winner shipped 2026-08-27
-    # with the whole-panel form and its tests only ever used single-magnitude panels.
-    #
-    # The scale is now built from the two means actually being compared, exactly as breakdown_number's
-    # `_margin_below_floor` does, so an unrelated column can no longer contaminate an unrelated comparison.
-    best_m = min(sorted(means), key=lambda m: means[m])
-    tied = [m for m in L
-            if means[m] - best <= _MARGIN_REL_FLOOR * (abs(means[best_m]) + abs(means[m])) / 2.0]
-    return min(tied)
-
+    w = np.ones(T) if w is None else np.asarray(w, float)
+    # S1 (parity/PARITY.md 8.2): exact weighted means on the scaled weights, and 8.1's tie floor. The long
+    # history of this floor (why ties are judged per pair, relative to the two means compared) is in the
+    # core's docstring and PARITY.md; the arithmetic now lives in _pooled_winner_core.
+    return _pooled_winner_core({m: np.asarray(L[m], float) for m in L}, w)
 
 def per_period_winner(L: dict, return_ties=False):
     """The robust winner: the model that wins the MOST periods (majority vote over per-period lowest loss).
@@ -221,6 +158,14 @@ def per_period_winner(L: dict, return_ties=False):
     L, _ = _unwrap_panel(L, None)
     L = _as_loss_dict(L)
     _validate_losses(L)
+    # R/fragility.R:166-169: return_ties must be a single logical. A non-boolean (string/int/float)
+    # otherwise runs via Python truthiness where R refuses "...must be a single TRUE/FALSE; got <x>.".
+    # Placed after _validate_losses to match R's order (a bad L surfaces its error first). Accepts a
+    # genuine bool/np.bool_ only; a length-1 container [True] is refused where R coerces c(TRUE) -- the
+    # documented R-vs-Python length-1 idiom. _r_echo mirrors R's format() for the scalar echo.
+    if not isinstance(return_ties, (bool, np.bool_)):
+        raise ValueError(f"per_period_winner(): return_ties must be a single TRUE/FALSE; "
+                         f"got {_r_echo(return_ties)}.")
     models = sorted(L)
     M = np.vstack([np.asarray(L[m], float) for m in models])      # models x T, name-sorted
     per_period_min = M.min(axis=0)
@@ -309,10 +254,123 @@ def condorcet_status(L: dict):
 # Loss magnitudes beyond this overflow float64 in the margin/scale arithmetic below: `inf <= inf`
 # evaluates True, so a maximally decisive win is misclassified as k*=0, "no strict winner". 1e100 sits
 # safely under float64's ~1.8e308 limit with room for the squaring and summing this package does.
-# Imported by resolution.py, identify.py and panel.py so one number governs the whole package.
+# The one cap for the whole package: used through _check_loss_magnitude (every loss path, mcs.py included)
+# and imported by panel.py (weights) and resolution.py.
 _MAX_ABS_LOSS = 1e100
 
+
+def _check_loss_magnitude(a, where):
+    """E21 (parity/PARITY.md section 8.4): every loss value at most 1e100 in magnitude, one message
+    for every path that takes losses. `where` names the source: "model 'a'", "la", "lb" or "the
+    loss matrix". The R twin is .check_loss_magnitude()."""
+    if np.any(np.abs(np.asarray(a, float)) > _MAX_ABS_LOSS):
+        raise ValueError(f"loss values must not exceed {_MAX_ABS_LOSS:.0e} in magnitude ({where}); a value "
+                         f"this large is almost certainly a units or scaling error, and it would overflow "
+                         f"the sums.")
+
 _MARGIN_REL_FLOOR = 1e-12
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Cores (parity/PARITY.md 8.7.3-8.7.4). Each public function validates and coerces once, then calls a core;
+# loops call cores. Cores take {model: float array of length T >= 1} and w as a float array, do no type,
+# length, finiteness or cap checks, and test max|w| > 0 (through _scale_weights). Every sum is the exact sum
+# S and every weight-derived quantity uses u = _scale_weights(w), so results do not depend on w's scale.
+
+def _pooled_winner_core(L, w):
+    """The model with the lowest weighted-mean loss; near-ties within the relative floor go to the name
+    that sorts first (8.1's tie floor, `(FLOOR * (|a| + |b|)) / 2.0`)."""
+    u = _scale_weights(w)
+    su = _xsum(u)
+    means = {m: _xwmean(L[m], u, su) for m in L}
+    best = min(means.values())
+    best_m = min(sorted(means), key=lambda m: means[m])
+    tied = [m for m in L
+            if means[m] - best <= _MARGIN_REL_FLOOR * (abs(means[best_m]) + abs(means[m])) / 2.0]
+    return min(tied)
+
+
+def _kstar_search(cs, P, tau):
+    """The smallest j in 1..P with R_j = S(cs[j:]) <= tau, by estimate-then-verify: est_j (rounded suffix sums)
+    picks j0, then R_j0 is evaluated exactly, a gallop brackets the answer and a bisection finds it. Every
+    probe lies in 1..P and est never enters a result. R_P <= 0 <= tau, so the answer exists."""
+    def ok(j):
+        return _xsum(cs[j:]) <= tau
+
+    est = np.append(np.cumsum(cs[::-1])[::-1], 0.0)    # the k* hint (exempt from the exact-sum rule)
+    hits = np.flatnonzero(est[1:P + 1] <= tau)
+    j0 = int(hits[0]) + 1 if hits.size else P
+    if ok(j0):                                           # gallop down
+        hi, step, lo = j0, 1, None
+        while hi > 1:
+            cand = max(1, hi - step)
+            if ok(cand):
+                hi = cand
+                step *= 2
+            else:
+                lo = cand + 1
+                break
+        if lo is None:
+            lo = 1
+    else:                                                # gallop up
+        lo, step, hi = j0 + 1, 1, P
+        while lo < P:
+            cand = min(P, lo + step - 1)
+            if ok(cand):
+                hi = cand
+                break
+            lo = cand + 1
+            step *= 2
+    while lo < hi:                                       # bisect: R_hi <= tau, R_(lo-1) > tau
+        mid = (lo + hi) // 2
+        if ok(mid):
+            hi = mid
+        else:
+            lo = mid + 1
+    return lo
+
+
+def _kstar_from(la, lb, u, wscale, mean_abs_la):
+    """(k*, removed periods, 0-based) for champion la against lb, with the scaled weights u, wscale = mean(u)
+    and mean|la| supplied by the caller (8.7.3)."""
+    T = la.size
+    c = u * (lb - la)
+    M = _xsum(c)
+    scale = (mean_abs_la + _xmean(np.abs(lb))) / 2
+    if M <= 0 or M / T <= (_MARGIN_REL_FLOOR * scale) * wscale:
+        return 0, []
+    tau = ((_MARGIN_REL_FLOOR * scale) * T) * wscale
+    order = np.argsort(-c, kind="stable")                # decreasing; ties to the earliest period
+    cs = c[order]
+    P = int(np.count_nonzero(cs > 0))
+    k = _kstar_search(cs, P, tau)
+    return k, [int(i) for i in order[:k]]
+
+
+def _breakdown_number_core(la, lb, w):
+    """k* for a pair (8.7.3): (k*, removed periods, 0-based)."""
+    u = _scale_weights(w)
+    return _kstar_from(la, lb, u, _xmean(u), _xmean(np.abs(la)))
+
+
+def _decision_breakdown_core(L, w, a):
+    """(k*, binding opponent, removed, tied opponents) for champion a against every other model, opponents in
+    sorted-name order (the first attaining the minimum binds). u, mean(u) and mean|la| are computed once."""
+    u = _scale_weights(w)
+    wscale = _xmean(u)
+    la = L[a]
+    mean_abs_la = _xmean(np.abs(la))
+    best, ties = None, []
+    for m in sorted(m for m in L if m != a):
+        k, removed = _kstar_from(la, L[m], u, wscale, mean_abs_la)
+        if best is None or k < best[0]:
+            best = (k, m, removed)
+            ties = [m]
+        elif k == best[0]:
+            ties.append(m)
+    if best is None:
+        return 0, None, [], []
+    return best[0], best[1], best[2], ties
 
 
 def _pair_scale(la, lb, w, T):
@@ -323,31 +381,19 @@ def _pair_scale(la, lb, w, T):
     called directly, only when called indirectly through fragility(), and still returned exactly
     1.0 ("rock-solid") on an exact tie -- fragility.py's own commentary calls that "the single most
     misleading output this tool can produce"."""
-    s = float(np.mean(np.abs(la)) + np.mean(np.abs(lb))) / 2.0 if T else 0.0
-    wscale = float(np.mean(w)) if T else 0.0
-    return s * wscale
+    # S14 (parity/PARITY.md 8.2): exact means, and mean(u) on the scaled weights (H2).
+    s = (_xmean(np.abs(np.asarray(la, float))) + _xmean(np.abs(np.asarray(lb, float)))) / 2
+    return s * _xmean(_scale_weights(w))
 
 
 def _is_degenerate_pair(k, la, lb, w, T):
     """True iff the champion-vs-binding-rival margin is degenerate: k*==0 (no strict pooled
     winner) or the margin is negligible relative to the pair's own loss scale. Shared by
     fragility() and winner_stability() -- see _pair_scale's docstring."""
-    c = np.asarray(w, float) * (np.asarray(lb, float) - np.asarray(la, float))
-    M = float(c.sum())
+    # S10 (parity/PARITY.md 8.2): the exact margin on the scaled weights; 8.1's grouping FLOOR * (s * wscale).
+    c = _scale_weights(w) * (np.asarray(lb, float) - np.asarray(la, float))
+    M = _xsum(c)
     return bool(k == 0 or (M / T) <= _MARGIN_REL_FLOOR * _pair_scale(la, lb, w, T))
-
-
-def _loss_scale(L):
-    """The magnitude a margin has to be judged against. Absolute thresholds are magnitude-dependent dead
-    code: 1e-13 is negligible for losses of order 1 and enormous for losses of order 1e-18."""
-    # _as_loss_dict FIRST: `L.values` on a DataFrame is an ndarray attribute, not a method, so calling
-    # it raises. This function is reached from fragility() where L is already coerced, but it is module
-    # level and the coercion has to be local or the two copies diverge on DataFrame input -- which they
-    # did, silently, on a path differential_test cannot generate because make_case only emits dicts.
-    L = _as_loss_dict(L)
-    vals = np.concatenate([np.abs(np.asarray(v, float)).ravel() for v in L.values()])
-    vals = vals[np.isfinite(vals)]
-    return float(np.mean(vals)) if vals.size else 0.0
 
 
 def breakdown_number(la, lb, w):
@@ -397,29 +443,19 @@ def breakdown_number(la, lb, w):
     # silently to completion and reported a k* built on an inverted contribution rather than
     # refusing. panel._validate_weights already carried the right rules and messages; the only
     # defect was that this entry point did not call it.
-    w = np.asarray(w, dtype=float)
-    la, lb = np.asarray(la, float), np.asarray(lb, float)
-    # FOUND BY CROSS-LANGUAGE PARITY AUDIT: `_validate_weights(w, w.size)` below checks w against
-    # its OWN size -- a self-referential no-op that never actually compares against len(la)/len(lb).
-    # NumPy's broadcasting raises its own (confusing, "operands could not be broadcast together")
-    # error on a genuine length mismatch rather than silently recycling (unlike the R port, where
-    # this same no-op pattern let R's vector recycling silently activate), so this was never a
-    # silent-wrong-answer bug here -- but the error message was still needlessly cryptic. Check
-    # explicitly first so a length mismatch gets this package's own clear, worded message.
-    if not (la.size == lb.size and la.size == w.size):
+    # E21 order (parity/PARITY.md section 8.4): (1) the length check on the raw sizes, (2) the shared
+    # weight helper on the RAW weights (so its type guards apply), (3) finiteness, (4) magnitude.
+    n_la, n_lb, n_w = np.size(la), np.size(lb), np.size(w)
+    if not (n_la == n_lb and n_la == n_w):
         raise ValueError(
             f"breakdown_number(): la, lb, and w must all have the same length (one entry per "
-            f"period); got len(la)={la.size}, len(lb)={lb.size}, len(w)={w.size}."
+            f"period); got len(la)={n_la}, len(lb)={n_lb}, len(w)={n_w}."
         )
-    # DEFERRED IMPORT (2026-08-25): panel.py imports _MAX_ABS_LOSS from THIS module, so a
-    # module-level "from .panel import _validate_weights" here creates a circular import the
-    # moment panel.py is upgraded past its current stub. Deferring it to the one call site
-    # avoids the cycle without adding a new shared module -- both directions of the coupling
-    # are real (each file needs one thing from the other), so the fix is where the need is.
+    # Deferred import: panel.py imports from this module, so a module-level import would be circular.
     from .panel import _validate_weights
-    _validate_weights(w, w.size)
+    w = _validate_weights(w, n_la)
 
-    la, lb, w = np.asarray(la, float), np.asarray(lb, float), np.asarray(w, float)
+    la, lb = np.asarray(la, float), np.asarray(lb, float)   # w is already a float copy from the helper
     # FIXED 2026-08-26 (independent ML-engineer review): `breakdown_number` is public and takes raw
     # arrays directly, so a caller reaching it WITHOUT going through `decision_breakdown` (which
     # validates `L` via `_validate_losses`, catching NaN/inf there) hit no finiteness check at all.
@@ -432,44 +468,13 @@ def breakdown_number(la, lb, w):
         raise ValueError("breakdown_number requires finite (non-NaN/inf) losses for both models; a "
                           "single NaN silently poisons the margin sum and can report a confident, "
                           "meaningless k*.")
-    c = w * (lb - la)
-    M = float(c.sum())
-    T = len(w)
-    scale = float(np.mean(np.abs(la)) + np.mean(np.abs(lb))) / 2.0 if T else 0.0
-    # WEIGHT-SCALE INVARIANCE. FIXED 2026-08-26 (round-4 property-based fuzzing, hypothesis).
-    # `scale` above is a pure loss-magnitude reference and deliberately does not depend on `w` --
-    # but M and s (below) are WEIGHTED sums, so they scale linearly with w's overall magnitude. The
-    # floor comparisons originally compared these w-scaled quantities directly against w-independent
-    # thresholds (`scale`, `scale*T`), which is only unit-consistent by coincidence when w's typical
-    # value is ~1. Rescaling w by a positive constant (e.g. reporting weights "per week" instead of
-    # "per day", a plain 7x change) changed which side of the floor M/T and s landed on, silently
-    # changing k* by up to 1 -- even though this module's own docstring promises "weights are
-    # observation counts, only relative weights matter" and callers are told rescaling is a no-op.
-    # Minimal repro (now `test_decision_breakdown_weight_scale_invariance`):
-    # L={'m0':[0,0,0,0],'m1':[0,0,20,1e-5]} gave k*=2 at w=ones(4) but k*=1 at w=ones(4)*1e-6 --
-    # same panel, same RELATIVE weights, different k* purely from absolute scale. Fix: multiply the
-    # floor by wscale=mean(w) so the threshold scales the same way M and s do; at wscale=1 (w=None or
-    # any uniform-1 weighting, the case every pre-existing test and the paper's own equal-weight
-    # passes use) this is exactly the prior behaviour, unchanged.
-    wscale = float(np.mean(w)) if T else 0.0
-    if M <= 0 or (T and (M / T) <= _MARGIN_REL_FLOOR * scale * wscale):
-        return 0, []
-    order = np.argsort(-c, kind="stable")                         # largest a-favoring contribution first, ties -> earliest period
-    s, removed = M, []
-    for i in order:
-        if c[i] <= 0:                                            # removing a b-favoring period can't help flip
-            break
-        s -= float(c[i]); removed.append(int(i))
-        # REGRESSION FIX (test S3 TestKStarExactness, 2026-08-17, blind re-implementation differential).
-        # This was `if s <= 0` -- an EXACT-ZERO test on a value built by repeatedly subtracting
-        # individually-rounded float64 terms. On decimal-quantised losses (MASE to 1dp is a realistic
-        # shape) a margin that is mathematically exactly 0 computes as ~4.4e-16, so the loop removed one
-        # MORE period than necessary and reported k*+1 -- always overstating robustness, the unsafe
-        # direction for a fragility tool. 4.7-4.9% of decimal-quantised trials before, 0/400 after.
-        # The entry guard above already uses this relative floor; the loop simply did not.
-        if s <= 0 or s <= _MARGIN_REL_FLOOR * scale * T * wscale:
-            break
-    return len(removed), removed
+    _check_loss_magnitude(la, "la")
+    _check_loss_magnitude(lb, "lb")
+    # S8, S9, S15 (parity/PARITY.md 8.2, 8.7.3): exact margin and remainders on the scaled weights, found by
+    # the estimate-then-verify search. The weight-scale invariance and the relative floor described above
+    # are kept: the floors are 8.1's groupings, and scaling w to [1, 2) makes the result independent of w's
+    # overall magnitude by construction.
+    return _breakdown_number_core(la, lb, w)
 
 
 def decision_breakdown(L: dict, w=None, a=None, return_ties=False):
@@ -498,40 +503,32 @@ def decision_breakdown(L: dict, w=None, a=None, return_ties=False):
     sorted model name: still arbitrary, but deterministic and stated. Use return_ties=True to recover the full tied
     set and report a range, which is what an honest write-up should do when more than one opponent ties."""
     L, w = _unwrap_panel(L, w)
-    # REGRESSION FIX (test S3 TestExtremeMagnitudeRefusal, dated 2026-08-17, numerical-extremes lens).
-    # Loss magnitudes past ~1e150 silently overflow float64 in breakdown_number's margin/scale
-    # arithmetic -- `inf <= inf` is True, so the most decisive possible win is reported as k*=0, "no
-    # strict winner". Refuse cleanly instead of returning a confident wrong answer.
-    for _m, _v in L.items():
-        _v = np.asarray(_v, dtype=float)
-        if _v.size and np.any(np.abs(_v) > _MAX_ABS_LOSS):
-            raise ValueError(
-                f"loss magnitude for model {_m!r} exceeds {_MAX_ABS_LOSS:.0e}; float64 arithmetic "
-                f"overflows here and would silently report k*=0. Check for a units/scaling bug upstream.")
+    # E12 (R/Python parity, 2026-12-01): return_ties must be a single True/False (R: TRUE/FALSE). A
+    # truthy string like "yes" used to silently enable tie-return. Byte-identical to R's message
+    # (only the True/False vs TRUE/FALSE literal differs, per PARITY.md section 1).
+    if not isinstance(return_ties, (bool, np.bool_)):
+        raise ValueError(f"decision_breakdown(): return_ties must be a single True/False; got {_r_echo(return_ties)}.")
+    # Loss magnitudes past ~1e150 overflow float64 in breakdown_number's margin/scale arithmetic
+    # (`inf <= inf` is True, so the most decisive win reads as k*=0). E21 refuses them in
+    # _validate_losses below, the one shared check (parity/PARITY.md section 8.4).
 
     L = _as_loss_dict(L)
     T = _validate_losses(L, w)
-    w = np.ones(T) if w is None else w
+    w = np.ones(T) if w is None else np.asarray(w, float)
+    Lf = {m: np.asarray(L[m], float) for m in L}
     # `a = a or pooled_winner(...)` silently discarded a caller-supplied a=0/a="" (falsy but valid);
     # must test identity against None, not truthiness. Fixed 2026-08-16.
     if a is None:
-        a = pooled_winner(L, w)
-    la = np.asarray(L[a], float)
-    best = None                                                  # (k, opponent, removed)
-    ties = []
-    for m in sorted(m for m in L if m != a):                     # sorted -> caller-independent
-        k, removed = breakdown_number(la, np.asarray(L[m], float), w)
-        if best is None or k < best[0]:
-            best = (k, m, removed); ties = [m]
-        elif k == best[0]:
-            ties.append(m)
-    if best is None:
-        # Currently unreachable: `_validate_losses` (called by every caller of this function) already
-        # enforces len(L) >= 2, so the loop above always has >= 1 iteration and `best` is always set.
-        # Left as defensive code rather than removed (round-8 fresh-eyes review, 2026-08-27) -- not
-        # deleted, in case a future caller bypasses that guard.
-        return (0, None, [], []) if return_ties else (0, None, [])
-    return (*best, ties) if return_ties else best
+        a = _pooled_winner_core(Lf, w)
+    elif isinstance(a, (list, tuple, set, dict, np.ndarray)) or (isinstance(a, float) and np.isnan(a)) or a not in Lf:
+        # F03 (R/Python parity, 2026-12-01): a champion `a` that is non-scalar, NaN, or not a model name
+        # gets R's worded message (R guards length(a)!=1 || is.na(a) || !(a %in% names(L))). The
+        # isinstance/NaN checks are FIRST so an unhashable `a` (e.g. a list) raises THIS ValueError, not a
+        # raw KeyError/TypeError from `a not in Lf` -- the 8-agent review found the first fix only caught a
+        # hashable non-member.
+        raise ValueError(f"decision_breakdown(): a='{_r_echo(a)}' is not one of the models in L ({', '.join(Lf)}).")
+    k, opp, removed, ties = _decision_breakdown_core(Lf, w, a)
+    return (k, opp, removed, ties) if return_ties else (k, opp, removed)
 
 
 def _block_resample_idx(T, block, rng, circular=True):
@@ -592,7 +589,22 @@ def winner_stability(L: dict, w=None, n_boot=2000, block=None, seed=0, circular=
     # ("must test identity against None, not truthiness"). Tests identity against None instead, so
     # an explicit block=0 is honored (falls into the `block <= 1` iid branch below), not silently
     # swapped for a different, unrequested bootstrap scheme.
-    block = max(1, round(T ** (1 / 3))) if block is None else block
+    if block is None:
+        block = max(1, round(T ** (1 / 3)))
+    else:
+        # PARITY (2026-11-25): R coerces block with as.integer() and refuses a string/length!=1-vector
+        # with "winner_stability(): block must be a single integer; got <x>." (echoing the ORIGINAL
+        # value), so mirror that instead of letting block="abc"/c(1,2) reach a raw ">= not supported"
+        # / index-type error. A whole float/numpy-int coerces and runs (R does too); a non-whole block
+        # (fractional scalar / numeric string) now refuses: E19 whole-number contract, now closed
+        # bilingually (R refuses the same non-whole block with the whole-number message).
+        _bi = _require_whole(block, "block", "winner_stability(): ")
+        if not (-_I32_MAX <= _bi <= _I32_MAX):
+            # R's as.integer(block) overflows to NA above the 32-bit range and trips the same
+            # "block must be a single integer" refusal (L2, 2026-11-25); without this bound a block>=2^31
+            # fell through to the block>=T wrapper message instead of R's integer refusal.
+            raise ValueError(f"winner_stability(): block must be a single integer; got {_r_echo(block)}.")
+        block = _bi
     # FIXED 2026-08-26 (independent ML-engineer review): at block>=T the circular scheme in
     # `_block_resample_idx` draws exactly one start and wraps a full length-T block, i.e. every
     # resample is a PERMUTATION (a rotation) of the same T periods, never a genuine subsample.
@@ -611,8 +623,35 @@ def winner_stability(L: dict, w=None, n_boot=2000, block=None, seed=0, circular=
     # n_boot=0 crashed with a bare ZeroDivisionError, and n_boot<0 made `range(n_boot)` empty (the
     # win-tally stayed all-zero) so `counts[m]/n_boot` silently computed 0/negative=-0.0 for every
     # model, a plausible-looking float, not an obvious error.
-    if n_boot <= 0:
-        raise ValueError(f"n_boot must be a positive integer; got {n_boot}.")
+    # PARITY (2026-11-23, upgraded 2026-11-25 to R's full as.integer semantics via _r_whole): mirror
+    # R's `n_boot <- as.integer(n_boot); if (length!=1 || is.na || n_boot <= 0) stop("...single positive
+    # integer...")`. _r_whole coerces a whole float / numpy int like as.integer (so n_boot=2.0 RUNS as R
+    # does, not a raw range(2.0) crash) and the > 2^31-1 bound mirrors as.integer->NA (an absurd n_boot
+    # that would otherwise run billions of resamples and hang). A non-whole n_boot (fractional scalar /
+    # numeric string) now refuses: E19 whole-number contract, now closed bilingually (R refuses the
+    # same non-whole n_boot with the whole-number message; the surviving <=0 / >2^31-1 range check keeps
+    # R's "single positive integer" wording for an out-of-range WHOLE n_boot).
+    nb = _require_whole(n_boot, "n_boot")
+    if nb <= 0 or nb > _I32_MAX:
+        raise ValueError(f"n_boot must be a single positive integer; got {_r_echo(n_boot)}.")
+    n_boot = nb
+    # E15 (R/Python parity, 2026-12-01): circular must be a single True/False (R: TRUE/FALSE). Placed
+    # HERE -- after n_boot, before seed -- to match R's validation ORDER (fragility.R), so when several
+    # args are simultaneously invalid Python and R raise the SAME first error (the 8-agent review found
+    # this was validated too early). True/False vs TRUE/FALSE is the allowed language-native literal.
+    if not isinstance(circular, (bool, np.bool_)):
+        raise ValueError(f"winner_stability(): circular must be a single True/False; got {_r_echo(circular)}.")
+    # PARITY (2026-11-25): R refuses a string/length!=1-vector/overflow seed with
+    # "winner_stability(): seed must be a single non-negative integer; got <x>." (via as.integer +
+    # is.na/length), so mirror it -- seed="abc"/c(1,2) give R's worded message, not numpy's raw
+    # "SeedSequence expects int ..." Validated UP FRONT (with n_boot), before the degenerate-pair early
+    # return below, so a bad seed is refused even on a byte-identical panel, exactly as R validates its
+    # args before computing. A whole float/numpy-int coerces and runs; a non-whole seed refuses:
+    # E19 whole-number contract, now closed bilingually.
+    _si = _require_whole(seed, "seed", "winner_stability(): ")
+    if _si < 0 or _si > _I32_MAX:
+        raise ValueError(f"winner_stability(): seed must be a single non-negative integer; got {_r_echo(seed)}.")
+    seed = _si
     # FIXED 2026-09-02 (10-agent code-review pass, CONFIRMED GAP): fragility()'s own inline
     # commentary calls winner_stability()==1.0 on an exact tie "the single most misleading output
     # this tool can produce" and guards against it there via a degenerate-margin check computed
@@ -622,20 +661,123 @@ def winner_stability(L: dict, w=None, n_boot=2000, block=None, seed=0, circular=
     # byte-identical every period. Ported the identical check fragility() already applies (shared
     # via the module-level _pair_scale/_is_degenerate_pair helpers, so the two can never diverge on
     # what counts as degenerate) so BOTH entry points give the same, honest answer.
-    obs = pooled_winner(L, w)
-    k, b, _removed = decision_breakdown(L, w, a=obs)
-    la = np.asarray(L[obs], float)
-    lb = np.asarray(L[b], float) if b is not None else la
+    Lf = {m: np.asarray(L[m], float) for m in L}
+    w = np.asarray(w, float)
+    obs = _pooled_winner_core(Lf, w)              # pre-loop calls use cores too (parity/PARITY.md 8.7.4)
+    k, b, _removed, _ties = _decision_breakdown_core(Lf, w, obs)
+    la = Lf[obs]
+    lb = Lf[b] if b is not None else la
     if _is_degenerate_pair(k, la, lb, w, T):
+        # D4 (R/Python parity, 2026-12-01): warn that freq is a hardcoded placeholder, not a computed
+        # bootstrap result (no bootstrap runs on a degenerate pair). Byte-identical to R's fragility.R.
+        warnings.warn(
+            f"winner_stability(): the champion-vs-binding-rival pair is degenerate (k*={k}, margin below "
+            f"the degeneracy floor) -- stability=NaN and freq is a hardcoded UNIFORM placeholder, NOT a "
+            f"computed bootstrap win frequency (no bootstrap was run). Treat freq as uninformative here, "
+            f"not as evidence any model is as likely to win as another.",
+            UserWarning, stacklevel=2,
+        )
         return float("nan"), {m: 1.0 / len(L) for m in L}
     rng = np.random.default_rng(seed)
     counts = {m: 0 for m in L}
     for _ in range(n_boot):
         idx = _block_resample_idx(T, block, rng, circular=circular)
-        Lb = {m: np.asarray(L[m], float)[idx] for m in L}
-        counts[pooled_winner(Lb, w[idx])] += 1
+        Lb = {m: Lf[m][idx] for m in L}
+        counts[_pooled_winner_core(Lb, w[idx])] += 1   # loops call cores (8.7.4)
     freq = {m: counts[m] / n_boot for m in L}
     return freq[obs], freq
+
+
+def _r_whole(x):
+    """The integer value of `x` when it is a scalar whole number, else None. Mirrors the part of R's
+    `suppressWarnings(as.integer(x))` that exchangeable_benchmark's range guards rely on, for every
+    numeric scalar type Python can receive -- Python int/float AND numpy integer/float scalars (via
+    the `numbers` ABCs, which numpy registers; an np.int64 count from e.g. `T = counts.sum()` must hit
+    the same guards as a Python int, or it would silently bypass them). A bool coerces like R's
+    as.integer(TRUE)==1. Returns None for a NON-whole scalar (a fractional float, a string, a vector,
+    NaN/Inf): the E19 whole-number contract (now closed bilingually) -- callers wrap this via
+    _require_whole() to refuse such a value with R's byte-identical "must be a whole number" message.
+    The 32-bit range (R's as.integer -> NA above 2**31-1) is NOT checked here -- the guards check it
+    explicitly so they can word the refusal the way R does."""
+    if isinstance(x, np.ndarray):
+        # R treats a length-1 vector as a scalar (as.integer(c(5))==5L); a 0-d array is already scalar.
+        # Extract the single element so such inputs hit the guards instead of falling through to a
+        # hang (0-d K/T) or a raw error; multi-element arrays stay non-scalar (-> None below).
+        if x.ndim == 0 or x.size == 1:
+            x = x.item()
+        else:
+            return None
+    if isinstance(x, (bool, np.bool_)):
+        return int(x)
+    if isinstance(x, numbers.Integral):
+        return int(x)
+    if isinstance(x, numbers.Real):
+        xf = float(x)
+        return int(xf) if xf.is_integer() else None
+    return None
+
+
+# R's as.integer() turns any whole value outside the signed-32-bit range into NA; every count-param
+# guard treats a coerced int above this as the same "not a usable integer" refusal R gives.
+_I32_MAX = 2_147_483_647
+
+
+def _r_echo(x):
+    """The value a refusal message prints after 'got ', formatted the way R's
+    `paste(format(x), collapse=", ")` prints it, for the inputs these guards actually receive:
+    a string as itself; a whole number WITHOUT a trailing ".0" (R's format drops it); a length>1
+    vector with each element right-justified to the common element width and joined by ", " (R
+    pads a vector to a common width). This is what makes Python's worded refusals byte-identical
+    to R's for the string/vector arguments that trip them (e.g. seed=c(1,2) -> "1, 2", K="abc" ->
+    "abc"). A fractional scalar now DOES reach this (E19's whole-number refusal echoes it): a plain
+    fractional like 2.5 prints as "2.5" in both languages, but R's 7-significant-digit rounding of an
+    EXOTIC fractional (e.g. 2.3333333333 -> R "2.333333") is not emulated here -- that narrow echo
+    class is the documented known_failing residual, not the refusal itself, which is byte-identical."""
+    def _one(v):
+        if isinstance(v, str):
+            return v
+        if isinstance(v, (bool, np.bool_)):
+            return "TRUE" if bool(v) else "FALSE"
+        if v is None:
+            return "NULL"
+        try:
+            f = float(v)
+        except (TypeError, ValueError, OverflowError):
+            # OverflowError: a Python int too large for float (e.g. 10**400) -- a legal value that
+            # reaches here via a count-arg overflow echo (mcs(B=10**400) -> "...got <echo>"). str(v)
+            # renders the full digit string without crashing, matching the sibling guard elsewhere.
+            return str(v)
+        if math.isnan(f):
+            return "NaN"
+        if math.isinf(f):
+            return "Inf" if f > 0 else "-Inf"
+        if f.is_integer():
+            return str(int(f))
+        return repr(f)
+    if isinstance(x, np.ndarray):
+        x = x.tolist()
+    if isinstance(x, (list, tuple)):
+        parts = [_one(v) for v in x]
+        width = max((len(p) for p in parts), default=0)
+        return ", ".join(p.rjust(width) for p in parts)
+    return _one(x)
+
+
+def _require_whole(x, param, prefix=""):
+    """E19 whole-number contract: the int value of x if it is a bare whole number (int / whole
+    float / numpy integer / length-1 vector wrapping one), else raise R's byte-identical refusal
+    '<prefix><param> must be a whole number; got <echo>.'. The surviving range/sign check stays
+    with the caller so an out-of-range WHOLE number keeps R's existing 'single positive integer'
+    wording. Mirrors R's `!is.numeric(x) || length(x)!=1 || !is.finite(x) || x != round(x)` --
+    INCLUDING that a logical is NOT numeric in R (`is.numeric(TRUE)` is FALSE), so a Python/numpy
+    bool is REFUSED here too (it would otherwise coerce to 0/1 via _r_whole and silently run, where
+    R refuses with 'got TRUE'). A boolean count/seed is a user error, not a whole number."""
+    if isinstance(x, (bool, np.bool_)):
+        raise ValueError(f"{prefix}{param} must be a whole number; got {_r_echo(x)}.")
+    w = _r_whole(x)
+    if w is None:
+        raise ValueError(f"{prefix}{param} must be a whole number; got {_r_echo(x)}.")
+    return w
 
 
 def exchangeable_benchmark(K, T, n_rep=200, n_boot=500, block=None, seed=0, circular=True):
@@ -657,6 +799,90 @@ def exchangeable_benchmark(K, T, n_rep=200, n_boot=500, block=None, seed=0, circ
     "not fragile relative to this benchmark" verdict with caution when your loss differentials are
     autocorrelated; check their ACF, or build a null matching your panel's own serial dependence.
     """
+    # PARITY (2026-11-24, hardened 2026-11-25 after the 10-agent review): R's exchangeable_benchmark()
+    # (R/fragility.R) coerces K/T/n_rep/seed with as.integer() and refuses an absurd n_rep or seed up
+    # front; Python had NO guards. So (a) invalid whole-number inputs reached raw/downstream errors
+    # ("need >=2 models", "negative dimensions", "index -1 out of bounds") instead of R's worded
+    # refusal, and (b) a huge K/T/n_rep -- which R rejects in milliseconds -- sent Python into a
+    # multi-hour loop or a 16GB allocation. These guards mirror R's refusals and messages EXACTLY for
+    # whole-number inputs, for which R's own outcome is the parity target.
+    #
+    # R's as.integer(x) turns any whole value OUTSIDE the 32-bit range (|x| > 2**31-1) into NA, which
+    # then trips the same "must be a single ... integer" refusal -- BEFORE the ceiling/overflow checks.
+    # So each guard rejects `< lower bound OR > 2_147_483_647`, echoing the value via _r_echo. NOTE
+    # (L9, 2026-11-25): R echoes `format(the_original_double)`, which switches to scientific for ROUND
+    # magnitudes (2147483648 -> "2147483648" but 3e9 -> "3e+09", 5e9 -> "5e+09", -1e6 -> "-1e+06"),
+    # whereas _r_echo prints full digits. So the echo matches R for non-round values (e.g. 2147483648)
+    # but is the documented scientific-notation known_failing residual for round ones (c00849/c00851).
+    # The refusal itself is byte-identical in both languages; only the echoed number can differ. This
+    # closes the K/T hang (K/T >= 2**31 would otherwise allocate/loop) and makes n_rep/seed >= 2**31
+    # give R's validation message rather than the ceiling/overflow message.
+    #
+    # Non-whole inputs (strings, fractional counts, vectors) now REFUSE via _require_whole with the
+    # E19 whole-number message -- the contract is closed bilingually (R refuses the same non-whole
+    # input), so a fractional/string/vector K/T/n_rep/seed no longer falls through to a raw error.
+    #
+    # On the ceiling: R's outer seeds are seed+r (r=1..n_rep) and inner seeds seed+1000003+r, so R is
+    # collision-free for n_rep<=1000003 and refuses at n_rep>=1000004. Python's realized outer seeds
+    # (default_rng(seed+1+r), r=0..n_rep-1) are the SAME set {seed+1..seed+n_rep}; its inner seeds
+    # (seed+1000003+r, r=0..n_rep-1) run one lower, so Python is collision-free for n_rep<=1000002 and
+    # has a single-value touch at exactly n_rep=1000003. We match R's user-visible refusal boundary
+    # (>=1000004) rather than shift the inner offset, because changing the offset would alter every
+    # recorded exchangeable_benchmark output (breaking Python result reproducibility) to remove one
+    # colliding seed pair at an absurd input one below the ceiling. The residual is documented, not hidden.
+    _I32_MAX = 2_147_483_647
+    # A non-whole K/T/n_rep/seed (string / length!=1-vector / NaN / fractional scalar) now refuses via
+    # _require_whole with the E19 whole-number message -- closed bilingually (R refuses the same
+    # non-whole input). _require_whole's echo uses _r_echo so "got abc"/"got 1, 2" read exactly as R
+    # prints them; the surviving range checks below keep R's "single integer >= 2" / "single positive
+    # integer" / "single non-negative integer" wording for an out-of-range WHOLE value.
+    Ki = _require_whole(K, "K", "exchangeable_benchmark(): ")
+    if Ki < 2 or Ki > _I32_MAX:
+        raise ValueError(f"exchangeable_benchmark(): K must be a single integer >= 2 "
+                         f"(need at least 2 models); got {Ki}.")
+    Ti = _require_whole(T, "T", "exchangeable_benchmark(): ")
+    if Ti < 1 or Ti > _I32_MAX:
+        raise ValueError(f"exchangeable_benchmark(): T must be a single positive integer; got {Ti}.")
+    Ri = _require_whole(n_rep, "n_rep", "exchangeable_benchmark(): ")
+    if Ri <= 0 or Ri > _I32_MAX:
+        raise ValueError(f"exchangeable_benchmark(): n_rep must be a single positive integer; got {Ri}.")
+    Si = _require_whole(seed, "seed", "exchangeable_benchmark(): ")
+    if Si < 0 or Si > _I32_MAX:
+        raise ValueError(f"exchangeable_benchmark(): seed must be a single non-negative integer; got {Si}.")
+    if Ri >= 1_000_004:
+        raise ValueError(
+            f"exchangeable_benchmark(): n_rep={Ri} is too large -- this function's internal seed "
+            f"arithmetic (seed + r for the outer draw, seed + 1000003 + r for the inner bootstrap) "
+            f"is only collision-free while n_rep stays at or below 1000003; at or above 1000004, two "
+            f"supposedly-independent replicates would silently share an effective seed. Use n_rep <= 1000003.")
+    if Si > 2_147_483_647 - 1_000_003 - Ri:
+        raise ValueError(
+            f"exchangeable_benchmark(): seed={Si} is too large together with n_rep={Ri} -- this "
+            f"function's internal seed arithmetic (seed + 1000003 + r for the inner bootstrap draw, "
+            f"r up to n_rep) would overflow R's 32-bit integer range (max 2147483647), silently "
+            f"becoming NA and then crashing set.seed() with a raw, unworded error. Use seed <= "
+            f"{2_147_483_647 - 1_000_003 - Ri} for this n_rep, or a smaller n_rep.")
+    # Rebind to the coerced ints so a VALID whole float or numpy-int argument runs exactly as R does
+    # after as.integer() (R coerces K=2.0 / np.int64(2) and runs; without this the raw value would
+    # raw-crash `range(2.0)` / `np.ones(np.float32(..))`). A non-whole arg can no longer reach here:
+    # _require_whole refuses it above with the E19 whole-number message (now closed bilingually).
+    K = Ki
+    T = Ti
+    n_rep = Ri
+    seed = Si
+    # PARITY E16 (2026-11-25, extended to K/T): refuse an absurd K*T up front with a worded message --
+    # not run into a multi-GB per-replicate allocation / hang. Each replicate builds K arrays of T
+    # doubles ({m_i: g.normal(.,.,T) for i in range(K)}), ~8 bytes x K x T; 1e8 cells ~ 0.8 GB per rep.
+    # This is the one guard beyond E16's literal B/n_boot/reps/n_rep size list; it closes the K/T>=2^31
+    # hang (K or T just below int32 passes the as.integer guard, then allocates). Real use is tiny
+    # (K<=~50, T<=low thousands -> K*T ~ 1e5). R refuses identically (R/fragility.R).
+    # K and T are always valid coerced ints here (a non-whole K/T was refused above by _require_whole
+    # with the E19 whole-number message), so K*T is a plain integer product.
+    if K * T > 100_000_000:
+        raise ValueError(
+            f"exchangeable_benchmark(): K={K} models x T={T} periods = {float(K) * float(T):,.0f} exceeds the "
+            f"K*T cost ceiling of 100,000,000 (each replicate allocates ~8 bytes per K x T cell, many GB "
+            f"here). Reduce K or T so their product is at most 100,000,000.")
     w = np.ones(T)
     out = []
     for r in range(n_rep):
@@ -676,6 +902,13 @@ def exchangeable_benchmark(K, T, n_rep=200, n_boot=500, block=None, seed=0, circ
         out.append(winner_stability(L, w, n_boot=n_boot, block=block, seed=boot_seed, circular=circular)[0])
     out = np.sort(np.asarray(out, float))
     return float(np.median(out)), float(np.percentile(out, 5)), float(np.percentile(out, 95))
+
+
+def _eff_count(s):
+    """(S(v) * S(v)) / S(v * v) with v = s / max(s) for s >= 0 with a positive entry (S19)."""
+    v = s / float(np.max(s))
+    sv = _xsum(v)
+    return (sv * sv) / _xsum(v * v)
 
 
 def surprise_concentration(L: dict, labels=None):
@@ -701,20 +934,33 @@ def surprise_concentration(L: dict, labels=None):
     Accepts a `LossPanel` directly (FIXED 2026-09-07, round-4 8-lens PyPI-preflight audit: found as
     a follow-up to the same fix for per_period_winner/condorcet_winner/condorcet_status just above
     in this file -- same file, same {model: array} shape, same missed case)."""
+    # B3 (R/Python parity, 2026-12-01): honor a passed LossPanel's own labels when no explicit
+    # `labels=` was given, so `hardest` is reported by label (e.g. 2005) not position -- as R does.
+    if labels is None and hasattr(L, "losses") and hasattr(L, "labels"):
+        labels = list(L.labels)
     L, _ = _unwrap_panel(L, None)
     L = _as_loss_dict(L)
     _validate_losses(L)
     models = list(L)
     Mmat = np.vstack([np.asarray(L[m], float) for m in models])   # models x T
     d = Mmat.min(axis=0)                                           # irreducible per-period difficulty
-    b = float(np.median(d))
+    # S19 (parity/PARITY.md 8.2): 8.1's median, exact sums, and the effective count
+    # (S(v) * S(v)) / S(v * v) with v = s / max(s), which cannot underflow to 0/0.
+    b = _xmedian(d)
     s = np.maximum(0.0, d - b)
-    tot = float(s.sum())
-    lab = list(labels) if labels is not None else list(range(len(d)))
+    tot = _xsum(s)
+    # PARITY (2026-11-25, L12): R refuses a `labels=` whose length != T (R/fragility.R:743) rather than
+    # silently return a `hardest` label that maps to no real period. Mirror R's worded refusal exactly.
+    if labels is not None:
+        lab = list(labels)
+        if len(lab) != len(d):
+            raise ValueError(f"labels has length {len(lab)}, expected {len(d)} (one per period).")
+    else:
+        lab = list(range(len(d)))
     d_max = float(np.max(d))
     return {
         "sci": float(s.max() / tot) if tot > 0 else 0.0,
-        "eff_surprising_periods": float(tot ** 2 / np.sum(s ** 2)) if tot > 0 else float(len(d)),
+        "eff_surprising_periods": _eff_count(s) if tot > 0 else float(len(d)),
         "hardest": lab[int(np.argmax(d))],
         # REGRESSION FIX (test S3 TestSurpriseConcentration, 2026-08-17, numerical-extremes lens).
         # b == 0 was blanket-mapped to inf, but that conflates two different panels. If the hardest
@@ -781,6 +1027,11 @@ def fragility(L: dict, w=None, shock_periods=None, labels=None, n_boot=2000, see
       exceeds the champion's whole net margin.
     - `stability_block` sets the winner_stability bootstrap block length (default T**(1/3)); set it to reflect the
       serial dependence of your losses (e.g. ~12 for monthly data)."""
+    # B3 (R/Python parity, 2026-12-01): honor a passed LossPanel's own labels when no explicit
+    # `labels=` was given, so `responsible` reports period labels (e.g. 2003) not positions -- R does
+    # `if (is.null(labels)) labels <- up$labels`. Captured before _unwrap_panel strips the panel.
+    if labels is None and hasattr(L, "losses") and hasattr(L, "labels"):
+        labels = list(L.labels)
     L, w = _unwrap_panel(L, w)
     L = _as_loss_dict(L)
     _validate_losses(L, w)
@@ -815,8 +1066,11 @@ def fragility(L: dict, w=None, shock_periods=None, labels=None, n_boot=2000, see
     # `b is None` is currently unreachable here too, for the same reason as decision_breakdown's own
     # `best is None` branch above -- `_validate_losses` already enforces len(L) >= 2. Left in place,
     # not removed (round-8 fresh-eyes review, 2026-08-27).
-    c = w * (lb - la)
-    M = float(c.sum())
+    # S11 (parity/PARITY.md 8.2): exact margins on the scaled weights u (the concentration ratios do not
+    # depend on w's scale).
+    u = _scale_weights(w)
+    c = u * (lb - la)
+    M = _xsum(c)
     # FIXED 2026-08-27 (Phase-2 holistic review, Section C -- found in the paper repo's own frozen
     # copy of this file too, code/instrument/fragility.py, and fixed there identically the same
     # day). Was `if M > 0`, missing a degenerate-margin floor entirely: if M is a tiny POSITIVE
@@ -854,8 +1108,8 @@ def fragility(L: dict, w=None, shock_periods=None, labels=None, n_boot=2000, see
     conc_by_opp = {}
     for _m in binding_ties:
         _lm = np.asarray(L[_m], float)
-        _cm = w * (_lm - la)
-        _Mm = float(_cm.sum())
+        _cm = u * (_lm - la)
+        _Mm = _xsum(_cm)
         _pscale_am = _pair_scale(la, _lm, w, T)
         conc_by_opp[_m] = (float(np.max(_cm) / _Mm)
                            if _Mm > 0 and (_Mm / T) > _MARGIN_REL_FLOOR * _pscale_am else np.nan)
@@ -864,7 +1118,15 @@ def fragility(L: dict, w=None, shock_periods=None, labels=None, n_boot=2000, see
     pp, plurality_ties = per_period_winner(L, return_ties=True)
     cw = condorcet_winner(L)
     cstat = condorcet_status(L)                # 'winner' | 'cycle' | 'tie' (cw is not None <=> 'winner')
-    lab = list(labels) if labels is not None else list(range(T))
+    # PARITY (2026-11-25, L12): R refuses a `labels=` whose length != T up front (R/fragility.R:884)
+    # rather than let it index out of range (too short -> raw IndexError) or SILENTLY return a label that
+    # maps to no real period (too long -> wrong output). Mirror R's worded refusal exactly.
+    if labels is not None:
+        lab = list(labels)
+        if len(lab) != T:
+            raise ValueError(f"labels has length {len(lab)}, expected {T} (one per period).")
+    else:
+        lab = list(range(T))
     resp = [lab[i] for i in removed]
     coincide = None
     if shock_periods is not None:
@@ -939,7 +1201,42 @@ def fragility(L: dict, w=None, shock_periods=None, labels=None, n_boot=2000, see
         # direction), so v1.0.4 removes the warning. The behavior is locked by a standing fire-rate test
         # (tests/test_v1_0_4_fixes.py). `report()`/`resolution_report()` remain available as an
         # alternative presentation; they are not a correction of this field.
-        _p05 = benchmark[1] if isinstance(benchmark, (tuple, list)) else float(benchmark)
+        # E13/F04 (R/Python parity, 2026-12-01): resolve benchmark -> a single finite p05, matching R's
+        # .resolve_benchmark_p05. A mapping without 'p05' (F04) and an ambiguous/non-numeric value (E13)
+        # are refused with a worded message instead of silently taking an element / raising a raw error.
+        # The embedded type-name token is the allowed language-native difference (PARITY.md section 1).
+        bm = benchmark
+        if isinstance(bm, dict):
+            if "p05" not in bm:
+                raise ValueError(
+                    "fragility(): benchmark is a dict but has no 'p05' element -- pass the full "
+                    "exchangeable_benchmark() result (median, p05, p95) or just its p05 scalar. "
+                    f"Got a dict with keys: {', '.join(str(k) for k in bm)}.")
+            _raw = bm["p05"]
+        elif hasattr(bm, "p05"):
+            _raw = bm.p05
+        elif isinstance(bm, (tuple, list)) and len(bm) == 3:
+            _raw = bm[1]
+        else:
+            _raw = bm
+        _arr = None
+        if not isinstance(_raw, (str, bytes, dict)):
+            try:
+                _arr = np.asarray(_raw, dtype=float).ravel()
+            except (TypeError, ValueError):
+                _arr = None
+        # R's .resolve_benchmark_p05 checks is.na only (NOT is.finite), so +/-Inf is ACCEPTED (fragile then
+        # True); reject NaN / non-numeric / length!=1. `length` mirrors R's length(): 1 for a scalar/string,
+        # the element count for a vector. The embedded type-name is the allowed language-native token
+        # (PARITY.md section 1); R prints the word "class", kept verbatim.
+        if _arr is None or _arr.size != 1 or np.isnan(_arr[0]):
+            _n = (_arr.size if _arr is not None
+                  else 1 if isinstance(_raw, (str, bytes)) else (len(_raw) if hasattr(_raw, "__len__") else 1))
+            raise ValueError(
+                f"fragility(): benchmark must resolve to a single finite numeric p05 value; got {_r_echo(_raw)} "
+                f"(class {type(_raw).__name__}, length {_n}). Pass exchangeable_benchmark()'s result or its p05 "
+                f"scalar, not an ambiguous multi-element vector or a non-numeric value.")
+        _p05 = float(_arr[0])
         fragile = bool(stability < _p05)
     return {
         "pooled_winner": a, "per_period_winner": pp, "condorcet_winner": cw,

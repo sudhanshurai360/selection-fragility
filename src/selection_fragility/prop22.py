@@ -17,7 +17,8 @@ package's vocabulary; this module does not do that conversion for you since it w
 dependency this module deliberately avoids (numpy-only, matching mcs.py's own design note)."""
 import math
 import numpy as np
-from .fragility import _as_loss_dict, _validate_losses, pooled_winner, breakdown_number, _unwrap_panel
+from .fragility import (_as_loss_dict, _validate_losses, pooled_winner, breakdown_number, _unwrap_panel,
+                        _pooled_winner_core, _breakdown_number_core, _require_whole)
 def _prop22_threshold(T, z=1.96):
     """Largest k' such that sqrt(T*k'/(T-k')) < z -- any k <= this threshold certifies non-significance
     of the champion-vs-rival gap at the level implied by z (default z=1.96 <-> two-sided 5%)."""
@@ -43,31 +44,70 @@ def prop22_certifies(k, T, z=1.96) -> bool | None:
     call (see `certified_tied_subset()`'s own docstring/guard for the CONFIRMED CRITICAL bug this
     produces when violated: a genuinely significant gap silently certified "non-significant"). Feeding
     this function a `k` computed from a weighted `decision_breakdown()`/`breakdown_number()` call
-    reproduces that exact defect outside the one call site (`certified_tied_subset()`) that already
-    guards against it. (2) This certifies the SINGLE binding rival named by k*'s definition (min over
-    rivals), not an adaptively re-searched one -- if your workflow re-runs `decision_breakdown()` with
+    reproduces that exact defect outside the call sites (`certified_tied_subset()` and `report()`'s
+    certificate line) that already guard against it. (2) This certifies the SINGLE binding rival
+    named by k*'s definition (min over rivals), not an adaptively re-searched one -- if your workflow
+    re-runs `decision_breakdown()` with
     different weight vectors (or any other knob) until a favorable rival turns up, that is a multiple-
     comparisons problem this certificate does not correct for (contrast `mcb_bound()` in resolution.py,
     which DOES Bonferroni-correct for an analogous post-hoc rival-selection problem). A pre-specified
     binding rival from a single, honest call needs no such correction; an adaptively-searched one does.
+
+    Known limitation (H15): k* treats a margin below about 1e-12 of the loss level as a tie, so when
+    per-period loss differences are that small relative to the losses themselves, a consistent lead
+    can get a small k* (or k* = 0, when the whole margin is below that tolerance, including when the
+    pooled winner's own tie rule names the other model) and a false certificate; check the raw
+    differences in that regime. A fix is planned.
 
     Raises ValueError for NaN/non-finite k, T, or z. FIXED 2026-09-02 (10-agent code-review pass):
     this function previously performed zero input validation, unlike every other public function
     in this package (alpha, power, weights, K vs T, ... are all explicitly validated elsewhere).
     NaN/negative inputs silently returned a plausible, confident False (every comparison against
     NaN is False in Python) instead of raising."""
+    # E19 whole-number contract (2026-11-25, now closed bilingually): k and T must each be a bare whole
+    # number -- a FRACTIONAL scalar (e.g. 10.7) refuses with R's byte-identical "<param> must be a
+    # whole number; got <echo>.". (A non-numeric string / length!=1 vector / NaN instead trips prop22's
+    # pre-existing finite/length guards FIRST -- "requires finite" / "single value" -- so the worded
+    # whole-number message is NOT emitted for those; full string/vector parity is the deferred C-m
+    # shape-guard, 1.1.0.) ORDER MATCHES R (verified live 2026-11-25): the length (absent here until
+    # C-m) / finite / z>0 checks run FIRST, THEN the whole-number check, THEN the k<=0||k>=T range-
+    # return. So k=NaN gives "requires finite" (finite before whole), a fractional-AND-out-of-range
+    # k=10.5,T=10 gives "whole number" (whole before range), and a whole out-of-range k=12,T=10 gives
+    # NA. Replaces R's old joint "requires k and T to be whole numbers" message with a per-param one;
+    # the R side does the same. Check k first, then T.
+    # F-5 (parity, 2026-12-02): length check FIRST, mirroring R/prop22.R:40-44 -- a non-scalar k/T/z
+    # (e.g. k=[1,2]) refuses with "...requires k, T, z to each be a single value -- got length(...)=..."
+    # BEFORE the finite check (which would otherwise raw-crash on math.isfinite([1,2])). np.size gives
+    # R's length() for a scalar (1) or a vector/array (its element count).
+    _lk, _lT, _lz = np.size(k), np.size(T), np.size(z)
+    if not (_lk == 1 and _lT == 1 and _lz == 1):
+        raise ValueError(f"prop22_certifies() requires k, T, z to each be a single value -- got "
+                         f"length(k)={_lk}, length(T)={_lT}, length(z)={_lz}.")
     if not all(math.isfinite(x) for x in (k, T, z)):
         raise ValueError(f"prop22_certifies() requires finite k, T, z -- got k={k}, T={T}, z={z}")
     if z <= 0:
         raise ValueError(f"prop22_certifies() requires z > 0 (a critical value) -- got z={z}")
+    k = _require_whole(k, "k", "prop22_certifies(): ")
+    T = _require_whole(T, "T", "prop22_certifies(): ")
     if k <= 0 or k >= T:
         return None
     return bool(k <= _prop22_threshold(T, z=z))
 def _weights_are_uniform(w):
-    """Shared by certified_tied_subset() (below) and report()'s PIVOT section (report.py) -- both
-    call prop22_certifies() on a k* that is only valid when it came from UNWEIGHTED
-    breakdown_number()."""
-    return bool(np.allclose(w, w.flat[0] if hasattr(w, "flat") else w[0]))
+    """Shared by certified_tied_subset() (below), report()'s PIVOT section (report.py) -- both call
+    prop22_certifies() on a k* that is only valid when it came from UNWEIGHTED breakdown_number() --
+    and the MCS weight check (identify._validate_mcs_weights), since the MCS ignores weights."""
+    # E21 (parity/PARITY.md section 8.4): scale-free -- the test runs on w / max(w), so uniformity
+    # does not depend on the weights' overall scale (an absolute tolerance of 1e-8 called
+    # [1e-9, 5e-9] uniform). Same rule as R's .weights_are_uniform(); an all-zero vector counts as
+    # uniform.
+    u = np.asarray(w, float).ravel()
+    if u.size == 0:                  # same answer as R (no weights: nothing non-uniform)
+        return True
+    m = float(np.max(np.abs(u)))
+    if m == 0:
+        return True
+    u = u / m
+    return bool(np.allclose(u, u[0]))
 def certified_tied_subset(L, w=None, z=1.96):
     """A no-bootstrap LOWER BOUND on the tied set's size: the champion plus every rival whose pairwise
     k* is certified non-significant by Proposition 2.2 (§2.3). NOT a confidence set, and NOT nested in
@@ -83,9 +123,17 @@ def certified_tied_subset(L, w=None, z=1.96):
     derivation; the companion paper's own validation of this exact bound always calls
     breakdown_number with equal weights, for the same reason). Adversarial search found
     0.30% of random weighted panels produced a FALSE certification -- a genuinely significant gap
-    (|t| up to 3.32) certified "non-significant". A uniform weight vector (all entries equal,
-    including the w=None default) is still fully supported: rescaling every period by the same
-    constant is a documented no-op for breakdown_number, so it cannot expose this defect."""
+    (|t| up to 3.32) certified "non-significant". A uniform weight vector (within the uniformity
+    test's tolerance, including the w=None default) is accepted and then REPLACED by equal weights
+    (H1, parity/PARITY.md section 8.6): Prop 2.2 is proved for the unweighted k*, and near-uniform
+    weights can still change k* on discrete losses, so the champion and every pairwise k* are
+    computed with unit weights.
+
+    Known limitation (H15): k* treats a margin below about 1e-12 of the loss level as a tie, so when
+    per-period loss differences are that small relative to the losses themselves, a consistent lead
+    can get a small k* (or k* = 0, when the whole margin is below that tolerance, including when the
+    pooled winner's own tie rule names the other model) and a false certificate; check the raw
+    differences in that regime. A fix is planned."""
     L, w = _unwrap_panel(L, w)
     L = _as_loss_dict(L)
     T = _validate_losses(L, w)
@@ -98,11 +146,13 @@ def certified_tied_subset(L, w=None, z=1.96):
             "significant gap as non-significant). For a weighted panel, use the Model Confidence "
             "Set (mcs.py) instead, which supports weights correctly."
         )
-    champ = pooled_winner(L, w)
-    la = np.asarray(L[champ], float)
+    w = np.ones(T)              # H1: the certificate is about the unweighted k* (8.6)
+    Lf = {m: np.asarray(L[m], float) for m in L}
+    champ = _pooled_winner_core(Lf, w)
+    la = Lf[champ]
     subset = {champ}
     for m in sorted(mm for mm in L if mm != champ):
-        k, _ = breakdown_number(la, np.asarray(L[m], float), w)
+        k, _ = _breakdown_number_core(la, Lf[m], w)   # loops call cores (parity/PARITY.md 8.7.4)
         # k == 0 IS CERTIFIED. FIXED 2026-09-02 (round-2 10-agent review, CONFIRMED SEVERE).
         # `prop22_certifies` returns None for k <= 0 (it is a "not applicable" sentinel, not a
         # verdict), and `if prop22_certifies(...)` treated that None as False -- so the STRONGEST

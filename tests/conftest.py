@@ -1,12 +1,27 @@
 """Shared fixtures for the redesign test suite (release/TOOL_TEST_PLAN.md).
 Fixture names F1-F11 match the plan document exactly so a test failure can be traced back to itsplan entry without translation. Everything here is either real project data or hand-computed --nothing is a mock standing in for a real number."""
 import math
+import os
 import pathlib
 import numpy as np
 import pandas as pd
 import pytest
+
+# PARITY/F3 guard (2026-11-25): fail LOUD if the package under test is NOT this repo's src tree. A stale
+# editable install (e.g. an old OneDrive release/ checkout) would otherwise let the whole suite silently
+# run PRE-FIX code with a green result. This is belt-and-suspenders with the PYTHONPATH=src convention
+# and needs no global-env change. Run the suite with `PYTHONPATH=src` (or `pip install -e .` from here).
+import selection_fragility as _sf
+_pkg_dir = pathlib.Path(_sf.__file__).resolve()
+_repo_src = pathlib.Path(__file__).resolve().parents[1] / "src"
+assert _repo_src in _pkg_dir.parents, (
+    f"selection_fragility is imported from {_pkg_dir}, not this repo's {_repo_src}: a stale editable "
+    f"install is shadowing the repo. Run the suite with PYTHONPATH=src (or `pip install -e .` here).")
+# The real panel is not shipped. Point SF_REAL_PANEL_CSV at its predictions CSV to run the real-data tests;
+# without it they look in the original nested layout (three folders up) and skip if it is absent.
 ROOT = pathlib.Path(__file__).resolve().parents[3]
-REAL_PANEL_CSV = ROOT / "multiseries" / "results" / "breadth_distinct" / "breadth_distinct_predictions.csv"
+REAL_PANEL_CSV = pathlib.Path(os.environ["SF_REAL_PANEL_CSV"]) if os.environ.get("SF_REAL_PANEL_CSV") else (
+    ROOT / "multiseries" / "results" / "breadth_distinct" / "breadth_distinct_predictions.csv")
 # ---- F1: the real 24-cell panel (12 series x 2 metrics) -----------------------------------------
 # UPDATED 2026-08-29 (11-angle review finding: this fixture went stale when the main repo dropped
 # UMCSENT for a confirmed U-Michigan licensing restriction -- the main repo's own tests were fixed

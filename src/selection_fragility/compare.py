@@ -5,7 +5,9 @@ week -- is that signal or noise?"
 """
 import numpy as np
 
-from .fragility import _validate_losses, pooled_winner, decision_breakdown
+from ._exact import _xmean
+from .fragility import (_validate_losses, pooled_winner, decision_breakdown, _pooled_winner_core,
+                        _r_echo, _require_whole, _I32_MAX)
 from .identify import _run_mcs, _validate_alpha
 
 
@@ -101,8 +103,17 @@ def _churn_base_rate(L, w, n_perm=400, seed=0):
     # `changes/n_perm` silently returned -0.0 -- indistinguishable in comparison semantics from a
     # genuine "zero churn expected by chance" reading -- with no resampling ever actually
     # performed and no error raised.
-    if n_perm <= 0:
-        raise ValueError(f"n_perm must be a positive integer; got {n_perm}.")
+    # PARITY (2026-11-23): also reject n_perm above R's .Machine$integer.max (2147483647), where R's
+    # `as.integer(n_perm)` overflows to NA and fires the same refusal instantly; Python's arbitrary-
+    # precision ints would otherwise run billions of permutations and hang where R refuses in milliseconds.
+    # Upgraded 2026-11-25 to R's full as.integer semantics via _r_whole: a whole float / numpy int coerces
+    # and RUNS as R does (n_perm=2.0), > 2^31-1 mirrors as.integer->NA; a non-whole n_perm (fractional
+    # scalar / numeric string) now refuses: E19 whole-number contract, now closed bilingually (the
+    # surviving <=0 / >2^31-1 range check keeps R's "single positive integer" wording).
+    np_ = _require_whole(n_perm, "n_perm")
+    if np_ <= 0 or np_ > _I32_MAX:
+        raise ValueError(f"n_perm must be a single positive integer; got {_r_echo(n_perm)}.")
+    n_perm = np_
     # FIXED 2026-09-09 (round-2 stress-review, tool_source_audit lens, CONFIRMED with measured
     # impact): both champion picks below used to be a bare np.argmin(np.average(...)), with NO
     # degenerate-tie floor -- unlike pooled_winner() (fragility.py), which every OTHER champion
@@ -120,14 +131,18 @@ def _churn_base_rate(L, w, n_perm=400, seed=0):
     obs_champ_idx = models.index(pooled_winner({m: M[:, i] for i, m in enumerate(models)}, w))
     rng = np.random.default_rng(seed)
     T = M.shape[0]
-    mean_w = float(np.mean(w))
+    # min(..., max(w)): a true mean never exceeds the largest weight, and equals it only when every weight
+    # is equal -- so this changes nothing except a rounding error, which np.mean makes for T copies of 1e100
+    # (one ulp above E21's weight cap, so pooled_winner refused a legal panel; E21 confirmation review).
+    # S20 (parity/PARITY.md 8.2): the exact mean, still of the unscaled w (8.7.2).
+    mean_w = min(_xmean(w), float(np.max(w)))
     changes = 0
     for _ in range(n_perm):
         t_star = int(rng.integers(0, T))
         new_period = rng.permutation(M[t_star])   # same values as a real period, random model assignment
         Mp = np.vstack([M, new_period])
         wp = np.append(w, mean_w)
-        perm_champ_idx = models.index(pooled_winner({m: Mp[:, i] for i, m in enumerate(models)}, wp))
+        perm_champ_idx = models.index(_pooled_winner_core({m: Mp[:, i] for i, m in enumerate(models)}, wp))   # loops call cores
         if perm_champ_idx != obs_champ_idx:
             changes += 1
     return changes / n_perm
@@ -187,6 +202,19 @@ def compare(previous, current, *, alpha=0.10, n_perm=400, seed=0):
     prev_L, prev_w = previous.losses, previous.weights
     curr_L, curr_w = current.losses, current.weights
     _validate_losses(curr_L, curr_w)
+    # PARITY (2026-11-25, order corrected 2026-12-02): seed flows to both _run_mcs and _churn_base_rate
+    # below; R validates it deep inside .churn_base_rate(), i.e. AFTER the model-set-mismatch and
+    # losses checks, so R refuses a bad seed with a ".churn_base_rate(): seed ..." message only once
+    # those pass. Validate it HERE (after model-set + losses, matching R's order so a both-bad input
+    # surfaces the model-set mismatch first, not the seed error), but still BEFORE _run_mcs() -- else
+    # _run_mcs()'s own seed guard raises a ValueError that compare's `except ValueError` SWALLOWS into
+    # mcs_error (not a refusal), and the bad seed then reaches _churn_base_rate()'s
+    # np.random.default_rng(seed) and surfaces as numpy's raw "SeedSequence expects int ..." TypeError.
+    # A whole float/numpy-int coerces and runs; a non-whole seed refuses: E19 whole-number contract.
+    _si = _require_whole(seed, "seed", ".churn_base_rate(): ")
+    if _si < 0 or _si > _I32_MAX:
+        raise ValueError(f".churn_base_rate(): seed must be a single non-negative integer; got {_r_echo(seed)}.")
+    seed = _si
 
     prev_champ = pooled_winner(prev_L, prev_w)
     curr_champ = pooled_winner(curr_L, curr_w)
@@ -211,6 +239,17 @@ def compare(previous, current, *, alpha=0.10, n_perm=400, seed=0):
     # function's label-based redesign was actually built for) are unaffected.
     if previous.labels_are_positional or current.labels_are_positional:
         T_prev = len(previous.labels)
+        # E2 (parity, 2026-12-02): positional reversed-argument guard, mirroring R/compare.R:181-190.
+        # compare() expects `current` to be the LATER run (>= previous's periods); if current has FEWER
+        # periods it was almost certainly passed in the wrong order. R refuses; Python used to let
+        # max(0, T_curr - T_prev) silently floor n_new to 0 and proceed.
+        if T_curr < T_prev:
+            raise ValueError(
+                f"current has fewer periods ({T_curr}) than previous ({T_prev}) -- compare() expects current to be "
+                f"the LATER run, a superset of previous's periods plus any new ones. This usually means "
+                f"the two arguments were passed in the wrong order (try swapping them: "
+                f"compare(previous = current, current = previous))."
+            )
         n_new = max(0, T_curr - T_prev)
         if n_new == 0:
             # CONFIRMED REGRESSION (control-flow/static-logic audit, 2026-08-17): this function's own
@@ -249,6 +288,34 @@ def compare(previous, current, *, alpha=0.10, n_perm=400, seed=0):
         prev_label_set = {str(lbl) for lbl in previous.labels}
         is_new = [str(lbl) not in prev_label_set for lbl in curr_labels]
         n_new = sum(is_new)
+        # E3 (parity, 2026-12-02): labelled reversed-argument guard, mirroring R/compare.R:208-217.
+        # Fires ONLY when current adds no new period AND drops some of previous's -- i.e. current's
+        # periods are a strict subset of previous's, the signature of swapped arguments. Rolling
+        # windows (n_new > 0) and disjoint panels are still allowed. `missing_old` is R's
+        # setdiff(prev_labels, curr_labels): previous's labels not in current, in previous's order,
+        # deduped. Membership/dedup AND display both key on str(lbl) -- identical to is_new above, so
+        # n_new and missing_old never disagree, and str() is total (never crashes, never flattens a
+        # tuple MultiIndex label) and matches R's as.character for every realistic label (int years,
+        # string quarters, dates). NOTE: for the one non-realistic class where R's as.character and
+        # Python str() diverge -- a whole-valued FLOAT label prints "2015.0" here vs R's "2015", and the
+        # fixed/scientific boundary for huge magnitudes differs -- the displayed label text is a
+        # documented residual, folded into the systemic _r_echo/as.character emulation backlog. (An
+        # earlier attempt to render via _r_echo introduced a crash on float-unrepresentable int labels
+        # and a flatten+pad garble on tuple MultiIndex labels, both of which str() handles correctly;
+        # reverted. The E2/E3 refusal BEHAVIOUR and the message template are byte-identical to R.)
+        _curr_label_set = {str(lbl) for lbl in curr_labels}
+        missing_old, _seen = [], set()
+        for lbl in (str(l) for l in previous.labels):
+            if lbl not in _curr_label_set and lbl not in _seen:
+                _seen.add(lbl)
+                missing_old.append(lbl)
+        if n_new == 0 and len(missing_old) > 0:
+            raise ValueError(
+                f"current's periods are a strict subset of previous's (missing: {', '.join(missing_old)}) and current adds no "
+                f"new period -- compare() expects current to be the LATER run (retaining previous's "
+                f"periods, plus any new ones). This usually means the two arguments were passed in the "
+                f"wrong order (try swapping them: compare(previous = current, current = previous))."
+            )
         if n_new == 0:
             champion_without_new_periods = curr_champ
         elif n_new == T_curr:

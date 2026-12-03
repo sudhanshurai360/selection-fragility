@@ -110,7 +110,12 @@ def test_concurrent_save_load_same_path_does_not_corrupt():
             for _ in range(n):
                 try:
                     LossPanel.load(path)
-                except json.JSONDecodeError as e:
+                except ValueError as e:
+                    # F08b (R/Python parity, 2026-12-01): LossPanel.load() now wraps a partial-read
+                    # json.JSONDecodeError into a worded ValueError ("... is not valid JSON ..."). Catch
+                    # ValueError (JSONDecodeError's superclass) so this test still DETECTS concurrent
+                    # read corruption under the new load() behaviour -- a bare json.JSONDecodeError
+                    # except would silently stop catching it and mask a real atomic-save regression.
                     with lock:
                         errors.append(e)
 

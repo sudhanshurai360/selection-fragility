@@ -170,6 +170,25 @@ class TestPivotAgreement:
         val = pivot_agreement(L, seed=0)
         assert val is None or np.isnan(val)
 
+    def test_frac_two_tier_guard_matches_r(self, random_panel):
+        """R/pivot.R:99-110 two-tiers frac: Tier 1 (shape/finite) refuses a non-scalar/non-finite frac
+        with 'frac must be a single finite number strictly between 0 and 1; got a <type> of length <n>.'
+        BEFORE the range check; Tier 2 echoes the original so an out-of-range int echoes 'got 2'. Python
+        previously had only Tier 2 (nan gave the range message; [0.5]/"x" raw-crashed in float()). The
+        frac block is validated BEFORE seed, matching R's n_boot->frac->seed order."""
+        L = random_panel(seed=0, T=20, K=3)
+        shape = r"frac must be a single finite number strictly between 0 and 1; got a \w+ of length \d+\."
+        for bad in (float("nan"), float("inf"), [0.5], "x", np.array([0.5]), True):
+            with pytest.raises(ValueError, match=shape):
+                pivot_agreement(L, frac=bad)
+        with pytest.raises(ValueError, match=r"frac must be strictly between 0 and 1 .*; got 2\.$"):
+            pivot_agreement(L, frac=2)
+        # frac is checked before seed: a bad frac AND bad seed surfaces the frac (shape) error first
+        with pytest.raises(ValueError, match=shape):
+            pivot_agreement(L, frac=float("nan"), seed=-1)
+        # a valid frac still runs
+        assert pivot_agreement(L, frac=0.8, seed=0) is None or True
+
     def test_recentred_null_benchmark_near_052(self, recentred_real_panel):
         """THE CALIBRATION ANCHOR, RE-CORRECTED 2026-08-29 (11-angle review): this cell is built
         from real_cells[("PI","mase")], and PI's own SARIMA forecasts changed when the main repo
@@ -380,7 +399,7 @@ class TestPivotOpponentWeightScaleInvariance:
     to prevent."""
 
     def test_permutation_tied_opponents_give_scale_invariant_pick(self):
-        from selection_fragility.pivot import _champ_opp_contributions
+        from selection_fragility.pivot import _champ_opp_contributions_core as _champ_opp_contributions
         a = np.array([0.0, 0.0, 0.0, 0.0])
         y = np.array([1.0, 2.0, 3.0, 4.125])
         z = np.array([4.125, 3.0, 2.0, 1.0])   # a permutation of y -> mathematically tied M

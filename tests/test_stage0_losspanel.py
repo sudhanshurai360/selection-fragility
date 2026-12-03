@@ -161,6 +161,16 @@ class TestColumnContent:
         with pytest.raises((ValueError, TypeError), match=r"(?i)horizon|numeric|model"):
             LossPanel.from_losses(data)
 
+    def test_f10_metadata_column_message_includes_toy_data_hint(self):
+        """F-10 parity (2026-12-02): the dict-path metadata-column refusal appends R's placeholder/
+        toy-data hint (R/panel.R:44-52) so a user experimenting with a hand-typed arithmetic sequence
+        is told how to proceed ("add a little noise ..."). Byte-identical to R modulo the Python-idiom
+        code snippet (np.arange/np.random.default_rng vs R's 1:5/rnorm) and the "dict"/"named list" F-11
+        noun."""
+        data = {"x": np.arange(1.0, 6.0), "y": np.array([1.3, 0.7, 2.2, 1.9, 0.4])}
+        with pytest.raises(ValueError, match=r"add a little noise"):
+            LossPanel.from_losses(data)
+
     def test_single_model_column_raises_with_clear_message(self):
         df = pd.DataFrame({"a": [1., 2, 3]})
         with pytest.raises(ValueError, match=r"(?i)at least 2|k\s*>=\s*2|two models"):

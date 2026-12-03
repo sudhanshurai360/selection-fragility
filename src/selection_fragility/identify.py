@@ -23,19 +23,52 @@ import numpy as np
 import pandas as pd
 from arch.bootstrap import MCS as _ArchMCS
 
-from .fragility import _MAX_ABS_LOSS, _unwrap_panel
+from .fragility import (_unwrap_panel, _check_loss_magnitude, _r_echo,
+                        _require_whole, _I32_MAX)
 
 
-def _validate_alpha(alpha):
+def _validate_alpha(alpha, name="alpha"):
     # CONFIRMED REGRESSION (independent 'wild' review, 2026-08-16): a very plausible practitioner
     # slip -- passing alpha=10 meaning "10%" instead of 0.10 -- silently produced mcs_size=0 (an
     # impossible result: a Model Confidence Set can never be empty by definition) and a report()
     # that printed a self-contradicting explanation ("MCS size > 1" stated as the reason for
     # 'not identified' while the actual size was 0). Nowhere in this otherwise fanatically-validated
     # package (weights, K vs T, NaN, falsy `a`) was alpha ever checked to be in (0, 1).
-    if not (0.0 < alpha < 1.0):
-        raise ValueError(f"alpha must be strictly between 0 and 1 (it is a significance level, e.g. "
-                          f"0.05 or 0.10, not a percentage); got {alpha}.")
+    # `name` (2026-11-25, C-i): the caller's parameter name for the message -- resolution_report()
+    # passes name="mcs_alpha" so its refusal reads "mcs_alpha must be ..." byte-for-byte like R.
+    # Shape/finite branch FIRST (parity, 2026-12-02), mirroring R/identify.R:14-19: a non-scalar,
+    # non-numeric (incl. logical -- R's is.numeric(TRUE) is FALSE), or non-finite alpha refuses with
+    # "<name> must be a single finite number strictly between 0 and 1; got a <type> of length <n>.",
+    # turning a raw numpy/float() crash (a container alpha) or the (0,1)-range message (NaN/Inf) into a
+    # worded error with R's structure. Requires a genuine scalar number: unlike R (where c(0.5) is a
+    # length-1 vector that reads as the scalar), a Python list/array is NOT coerced -- _validate_alpha
+    # is validate-only (no coerced return threaded to callers), so accepting [0.5] would leave the
+    # caller holding the list and crash downstream. A length-1 container alpha therefore refuses here
+    # (clean worded error) rather than run; this is the documented R-vs-Python scalar-model idiom on an
+    # input no real caller passes. Class is Python's type name (F-11 class-name idiom; R says "numeric").
+    _n = np.size(alpha)
+    try:
+        _is_scalar_num = (isinstance(alpha, (int, float, np.integer, np.floating))
+                          and not isinstance(alpha, (bool, np.bool_))
+                          and bool(np.isfinite(alpha)))
+    except (TypeError, ValueError, OverflowError):
+        _is_scalar_num = False
+    if not _is_scalar_num:
+        raise ValueError(f"{name} must be a single finite number strictly between 0 and 1; got a "
+                         f"{type(alpha).__name__} of length {_n}.")
+    # Accept only a genuine numeric scalar (int/float/numpy), mirroring R's is.numeric scalar: bool is
+    # excluded (R is.numeric(TRUE) is FALSE), and so are complex/str/containers and non-standard numerics
+    # like Decimal/Fraction -- the latter run fine in the MCS engine but crash late in the resolution
+    # family (scipy t-ppf cannot cast them), so a clean worded refusal everywhere is the consistent,
+    # R-faithful behaviour. The range test coerces with float() (matching mcs.py) so a degenerate
+    # high-precision value cannot slip through raw, but the "got {alpha}" echo keeps the ORIGINAL object
+    # so an out-of-range INTEGER echoes "got 2" (R sprintf %s), not "got 2.0".
+    if not (0.0 < float(alpha) < 1.0):
+        # F-1 (parity, 2026-12-02): name-specific parenthetical, mirroring R/identify.R:21-31 --
+        # power is a target probability (e.g. 0.80), alpha/mcs_alpha a significance level (e.g. 0.05).
+        _what = ("it is a target probability, e.g. 0.80" if name == "power"
+                 else "it is a significance level, e.g. 0.05 or 0.10")
+        raise ValueError(f"{name} must be strictly between 0 and 1 ({_what}, not a percentage); got {alpha}.")
 
 
 def _to_frame(L):
@@ -86,10 +119,7 @@ def _to_frame(L):
         # fragility.py's `_MAX_ABS_LOSS` for the full story; same 1e100 floor, applied here since
         # this path (direct `identified()`/`mcs_size()` calls) validates independently of
         # fragility.py's `_validate_losses` and panel.py's LossPanel checks.
-        if np.any(np.abs(a) > _MAX_ABS_LOSS):
-            raise ValueError(f"model '{m}' has a loss magnitude above {_MAX_ABS_LOSS:.0e}, far beyond any real "
-                              f"per-period loss metric -- arithmetic at this scale silently overflows "
-                              f"the bootstrap variance calculation. Check for a units/scaling bug upstream.")
+        _check_loss_magnitude(a, f"model '{m}'")
         cols[m] = a
     return pd.DataFrame(cols)
 
@@ -100,7 +130,7 @@ class _AllIncluded:
         self.included = list(models)
 
 
-def _validate_mcs_weights(w):
+def _validate_mcs_weights(w, T):
     # CONFIRMED REGRESSION (independent 'wild' review, 2026-08-16): `_run_mcs`/`mcs_size`/`identified`
     # accepted no `w` at all, so callers that themselves receive weights (`report()`, `resolution_report()`,
     # `compare()`) silently computed the Model Confidence Set UNWEIGHTED while the panel's pooled champion
@@ -113,10 +143,14 @@ def _validate_mcs_weights(w):
     # package's own R1/R2 discipline ("refuse rather than print a confidently-looking number when the
     # data cannot support it"), a genuinely non-uniform weight vector is refused outright rather than
     # silently dropped -- uniform weights (or None) are unaffected and behave exactly as before.
+    # E21 (parity/PARITY.md section 8.4): the shared weight helper first (called once the frame is
+    # built, so T is the number of loss periods), then the shared scale-free uniformity test.
     if w is None:
         return
-    wa = np.asarray(w, float)
-    if wa.size and not np.allclose(wa, wa[0]):
+    from .panel import _validate_weights
+    from .prop22 import _weights_are_uniform
+    wa = _validate_weights(w, T)
+    if not _weights_are_uniform(wa):
         raise ValueError(
             "arch.bootstrap.MCS has no native support for non-uniform period weights, so the Model "
             "Confidence Set cannot be silently computed unweighted while the panel's pooled champion "
@@ -166,7 +200,6 @@ def _col_seed(a: np.ndarray) -> int:
 
 def _run_mcs(L, alpha=0.10, reps=500, block_size=3, seed=0, w=None):
     _validate_alpha(alpha)
-    _validate_mcs_weights(w)
     # FIXED 2026-09-10 (round-6 stress-review, error_message_quality lens): these two messages used
     # to prefix themselves with "_run_mcs():", a private, underscore-prefixed helper -- but reps/
     # block_size are parameters of the PUBLIC entry points (identified()/mcs_size()) that actually
@@ -175,13 +208,52 @@ def _run_mcs(L, alpha=0.10, reps=500, block_size=3, seed=0, w=None):
     # tense ("would run" not "ran") -- the past tense read as if the zero-replication run had
     # already happened and returned a result, when this guard exists specifically to raise BEFORE
     # that happens.
-    if int(reps) < 1:
-        raise ValueError(f"identified()/mcs_size(): reps must be a positive integer; got {reps}. A "
-                          f"non-positive reps would run zero bootstrap replications and silently "
-                          f"return an all-included set with no resampling ever performed.")
-    if int(block_size) < 1:
-        raise ValueError(f"identified()/mcs_size(): block_size must be a positive integer; got {block_size}.")
+    # PARITY (2026-11-25, 10-agent review): match R's reps guard (R/identify.R:104-110) EXACTLY --
+    # `as.integer(reps)` then reject anything that is not a single integer >= 2, which also catches the
+    # 32-bit overflow (as.integer -> NA above 2147483647, where an absurd reps like 3e9 would otherwise
+    # run for ~hours in Python). Two divergences this corrects, both previously tracked known_failing:
+    # (1) Python used `< 1`, so reps=1 RAN here while R refuses it as below MCS::MCSprocedure()'s own
+    # replication floor; (2) Python's message differed from R's. A non-whole reps (fractional, numeric
+    # string, non-numeric string, vector, NaN, bool -> _require_whole) now REFUSES with R's byte-
+    # identical "reps must be a whole number; got <echo>." -- E19, closed bilingually: R no longer
+    # truncate-runs a fractional/numeric-string reps either. A whole reps (incl. a whole float 500.0 or
+    # a length-1 vector) is coerced to the int and runs. The echoed value goes through
+    # `_r_echo` (2026-11-25, L2) so NaN/Inf/vector render as R's format() prints them ("NaN"/"Inf"/"1, 2")
+    # rather than Python's repr ("nan"/"inf"/"[1, 2]"). Integer reps <= 2^31-1 render identically in both
+    # languages; the residual is the scientific-notation class (e.g. release-tier c00849 reps=3e9: R
+    # "got 3e+09." vs Python "got 3000000000." -- _r_echo does not emulate R's format() switch to
+    # scientific for round large numbers; that class stays known_failing on 'py' by design).
+    ri = _require_whole(reps, "reps", "identified()/mcs_size(): ")
+    if ri < 2 or ri > _I32_MAX:
+        raise ValueError(f"identified()/mcs_size(): reps must be a single integer >= 2 "
+                          f"(MCS::MCSprocedure()'s own bootstrap-replication floor); got "
+                          f"{_r_echo(reps)}.")
+    reps = ri   # rebind: a valid whole-FLOAT/numpy reps must run as the int (R's as.integer), not the
+                # raw value -- the raw float would crash arch's np.zeros((reps, ...)) where R runs.
+    # block_size: E19 whole-number gate (now closed bilingually) before the positive-integer check; a
+    # non-whole block_size (fractional scalar / string) refuses with R's whole-number message rather
+    # than int()-truncating or raw-crashing. The surviving <1 check keeps the "positive integer" wording.
+    bs = _require_whole(block_size, "block_size", "identified()/mcs_size(): ")
+    if bs < 0 or bs > _I32_MAX:
+        raise ValueError(f"identified()/mcs_size(): block_size must be a single non-negative integer; got {_r_echo(block_size)}.")
+    block_size = bs   # rebind like reps above: a valid whole-FLOAT / length-1 array block_size must run
+                      # as the int (R treats c(5)/5.0 as the scalar 5 and runs), not reach arch as a
+                      # float/ndarray and crash. E9 (closed 2026-12-01): lower bound is R's <0 -- block_size=0
+                      # is ACCEPTED (= R's documented "iid resampling" sentinel, translated to arch's
+                      # block_size=1 at the MCS call below), and the overflow bound mirrors R's as.integer->NA.
+                      # Wording ("a single non-negative integer") and the original-input echo (_r_echo, like
+                      # R's paste(format(block_size_in))) matched to R/identify.R:114-115.
+    # PARITY (2026-11-25): the seed reaches arch's MCS below; R refuses a string/length!=1-vector/
+    # overflow seed with "identified()/mcs_size(): seed must be a single non-negative integer; got
+    # <x>." (via as.integer + is.na/length), so mirror it here instead of letting seed="abc"/c(1,2)
+    # surface numpy's raw "generator keyword argument ... integer". A whole float/numpy-int coerces
+    # and runs; a non-whole seed refuses: E19 whole-number contract, now closed bilingually.
+    si = _require_whole(seed, "seed", "identified()/mcs_size(): ")
+    if si < 0 or si > _I32_MAX:
+        raise ValueError(f"identified()/mcs_size(): seed must be a single non-negative integer; got {_r_echo(seed)}.")
+    seed = si
     df = _to_frame(L)
+    _validate_mcs_weights(w, len(df))      # E21: after the frame is built, with T = its rows
     models = list(df.columns)
     # arch's MCS (both method='R', the default, and method='max') divides each pairwise mean-loss
     # difference by its OWN bootstrap variance; when every model's per-period losses are BYTE-IDENTICAL
@@ -191,6 +263,56 @@ def _run_mcs(L, alpha=0.10, reps=500, block_size=3, seed=0, w=None):
     # loop, 'max' hangs. No model differs from any other in this case, so there is no basis on which
     # elimination could exclude anyone -- short-circuit rather than feed arch degenerate input.
     M = df.to_numpy()
+    # D2 LARGE-K + SMALL-T WARNINGS (R/Python parity). HOISTED above the byte-identical early-return
+    # below (2026-12-01 10-agent review, BUG 1): R/identify.R emits both warnings BEFORE any MCS work
+    # and has no byte-identical short-circuit, so a byte-identical small-T (or large-K) panel must still
+    # warn. Leaving them after the `return _AllIncluded(models)` short-circuit made such a panel emit NO
+    # warning where R emits one. Order large-K -> small-T matches R; T_eff is set here and reused below.
+    T_eff = M.shape[0]
+    # D2 LARGE-K WARNING: identified()/mcs_size() accept a raw {model:array} dict, bypassing loss_panel()'s
+    # large-K warning, so warn here too (threshold 100 = R's .LARGE_K_WARN_THRESHOLD). Byte-identical to
+    # R's identify.R (its own wording, distinct from mcs()'s).
+    if len(models) > 100:
+        warnings.warn(
+            f"identify: K={len(models)} models -- the MCS::MCSprocedure()-backed identified()/mcs_size() engine's "
+            f"cost grows with model count too (though more gently than the native mcs()/"
+            f"model_confidence_set() engine's measured super-cubic O(K^3 * B)); this is not an error -- "
+            f"large model sweeps are supported -- but expect it to be slower and more memory-heavy. If "
+            f"you don't need per-model MCS membership, consider narrowing to a candidate shortlist first.",
+            UserWarning, stacklevel=2,
+        )
+    # SMALL-T/RATIO WARNING: the same static caveat as mcs(); R emitted it here too (R/identify.R,
+    # .SMALL_T_RATIO_WARN = 10), Python did not -- a parity gap. Byte-identical to R's identify.R wording
+    # (prefix "identified()/mcs_size():", ending "interpret the result accordingly.").
+    if T_eff / len(models) < 10:
+        warnings.warn(
+            f"identified()/mcs_size(): T={int(T_eff)} periods for K={len(models)} models (T/K={T_eff / len(models):.1f}) is a small-sample "
+            f"regime where this procedure's false-elimination rate runs well above the nominal "
+            f"alpha={alpha:.2g} -- under a TRUE null with no real difference among models, at alpha=0.10 it was "
+            f"measured at ~18% (not 10%) at T=30/K=3 and ~41% at T=12/K=4. This is a blanket caveat tied to "
+            f"T alone, not a diagnosis of THIS panel -- a genuinely well-separated panel at this T can "
+            f"still have a reliable VERDICT; but if the models are close, treat 'not identified' as "
+            f"noisier than alpha={alpha:.2g} implies, and an 'identified' singleton with the same suspicion. "
+            f"Not an error -- small-T panels are supported -- but interpret the result accordingly.",
+            UserWarning, stacklevel=2,
+        )
+    # BLOCK-SHRINK WARNING + rebind -- HOISTED above the byte-identical early-return (2026-12-01 12-agent
+    # review): like the large-K/small-T warnings above, R/identify.R emits this BEFORE any MCS work and
+    # has no byte-identical short-circuit, so a byte-identical panel with T <= block_size must still warn.
+    # (BUG 1's fix hoisted large-K+small-T but left this one below the return -- an incomplete hoist of the
+    # same class.) The (possibly shrunk) block_size is rebound here for the normal path's MCS computation
+    # below; on the short-circuit path the rebind is unused (it returns) but the warning fires, matching R.
+    # Order large-K -> small-T -> block-shrink matches R/identify.R.
+    # `block_size > 0 and` mirrors R/identify.R:152 literally (block_size=0 is the iid sentinel and must
+    # never shrink). Today T_eff>=1>0 so block_size=0 could not trip `T_eff <= block_size` anyway, but the
+    # explicit guard removes that implicit dependence on T_eff>=1 (6-agent review, correctness/edge NIT).
+    if block_size > 0 and T_eff <= block_size:
+        block_eff = max(1, T_eff // 2)
+        warnings.warn(f"identify: T={T_eff} <= block_size={block_size}; shrinking block to "
+                      f"{block_eff} so the bootstrap retains power (a block >= T only ever "
+                      f"produces a rotation of the same T periods, which manufactures spurious "
+                      f"point-identification).")
+        block_size = block_eff
     if np.all(M == M[:, [0]]):
         return _AllIncluded(models)
     # A SECOND, DIFFERENT arch degenerate-tie bug (the byte-identical guard above covers only the
@@ -266,17 +388,18 @@ def _run_mcs(L, alpha=0.10, reps=500, block_size=3, seed=0, w=None):
     # (THE DEFAULT) 0.650; T=4/block=6 0.908; T=6/block=6 0.983 -- against 0.03-0.17 at block=1.
     # So `report()` on a legal T=3 panel printed "VERDICT: identified" on noise about two thirds of
     # the time. Same remedy as mcs.py's, so the two engines now agree.
-    T_eff = M.shape[0]
-    if T_eff <= block_size:
-        block_eff = max(1, T_eff // 2)
-        warnings.warn(f"identify: T={T_eff} <= block_size={block_size}; shrinking block to "
-                      f"{block_eff} so the bootstrap retains power (a block >= T only ever "
-                      f"produces a rotation of the same T periods, which manufactures spurious "
-                      f"point-identification).")
-        block_size = block_eff
+    # (The D2 large-K/small-T warnings AND the block-shrink warning+rebind were all hoisted above the
+    # byte-identical early-return earlier in this function -- see there -- to match R/identify.R, which
+    # emits all three before any MCS work and has no such short-circuit. T_eff and the (possibly shrunk)
+    # block_size are already set there, so the MCS computation below uses them directly.)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")   # arch's own internal convergence chatter, not ours to surface
-        m = _ArchMCS(dfj, size=alpha, reps=reps, block_size=block_size, bootstrap="circular", seed=seed)
+        # E9 (2026-12-01): block_size=0 is R's documented "iid resampling" sentinel, accepted at the
+        # validation above (R's non-negative bound). arch's circular block bootstrap divides by the block
+        # length, so passing 0 raises ZeroDivisionError; a circular block of length 1 IS iid resampling, so
+        # translate 0 -> 1 here (the faithful iid semantics) rather than letting arch crash.
+        arch_block = block_size if block_size > 0 else 1
+        m = _ArchMCS(dfj, size=alpha, reps=reps, block_size=arch_block, bootstrap="circular", seed=seed)
         try:
             m.compute()
         except IndexError:

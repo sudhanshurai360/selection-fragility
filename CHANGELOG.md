@@ -3,6 +3,182 @@
 All notable changes to `selection-fragility` are recorded here. Versions follow
 [semantic versioning](https://semver.org/).
 
+## [2.0.0] — unreleased
+
+<!-- Release date and the Zenodo version DOI are added here (and in CITATION.cff) only once the
+     GitHub release is published and the deposit is confirmed live — never guessed in advance. -->
+
+### What changes for you
+
+- **The Python and R packages now give the same numbers, to the last bit** (to a relative 1e-12; the only
+  remaining sub-1e-12 difference is the Student-t / normal critical value, which SciPy and R's `qt`/`qnorm`
+  round differently in their final bit). Every sum, mean, weighted mean, variance and median is now a
+  correctly-rounded exact computation, so results no longer depend on summation order, the platform, or
+  which language you use.
+- **Very small weights are now accepted.** Weights such as `1e-200`, or discount factors like `0.95**t` over
+  a long horizon whose earliest values fall below `1e-100`, used to be refused ("the largest weight is below
+  1e-100…"). They now give exactly the same result as the same weights times any power of two, and match
+  unit weights where the weighting is uniform. Only relative weights matter.
+- **A few outputs move in their last digit or two** versus 1.0.4 — always toward the correct value (e.g. a
+  concentration ratio or a minimum-detectable-edge whose old value carried accumulated rounding error). On
+  realistic data every *decision* — the pooled winner, k\*, the removed periods, the resolved verdict, the
+  fragility read — is unchanged; a 24-cell real-data check against 1.0.4 moved only concentration ratios, in
+  the last one or two bits.
+- **Non-whole numeric arguments are now refused — in both languages.** Every argument that is a count or a
+  random seed — `n_boot`, `n_perm`, `B`, `reps`, `block`, `block_size`, `K`, `T`, `n_rep`, `seed`, `mcs_seed`,
+  and `prop22_certifies`'s `k`/`T` — now raises a clear `"… must be a whole number"` error when given a
+  fraction (`2.5`), a number as text (`"3"`), a length-≠1 vector, `NaN`/`Inf`, `None`, or a logical (`TRUE`). A
+  whole number passed as a float (`5.0`) or a length-1 vector still runs. **This is a behaviour change, chiefly
+  on the R side**, which used to truncate or coerce these (e.g. `T=10.7` ran as `10`, `"3"` as `3`); Python used
+  to raise a raw error or crash deep in NumPy. Both now refuse identically.
+- **An out-of-range `alpha`/`mcs_alpha` now errors instead of a silent "undetermined" verdict.** `report(alpha=2)`
+  and `resolution_report(mcs_alpha=2)` used to swallow the bad value and return a report reading "undetermined";
+  they now refuse with `"alpha must be strictly between 0 and 1 …"`.
+- **`mcs()` warns if you pass a transposed matrix.** `mcs()` takes a T×K array (periods as rows, models as
+  columns). If you pass it K×T (models as rows) — the natural mistake when stacking per-model loss vectors — it
+  now warns (`K > T … did you mean to pass the data transposed?`) instead of silently computing a meaningless
+  confidence set over your periods. `model_confidence_set()` (the `{model: array}` wrapper) was never exposed to
+  this.
+- **`report()`'s MCB-bound line no longer reads like a positive result when the edge is unresolved.** On a panel
+  the report calls "not identified / cannot determine", the MCB line is now phrased as a one-sided upper bound
+  that explicitly does **not** establish a real edge exists, instead of "may be as large as X%". When the edge
+  *is* resolved the wording is unchanged.
+- **No change to any function name, argument, or how you call the package.**
+
+### Changed — exact sums and weight scaling (parity contract `parity/PARITY.md` section 8.7, vs 1.0.4 / `5b9463b`)
+
+- Every non-random statistic at the sites in 8.2 (S1–S21) now uses the exact-sum primitives (`_xsum`,
+  `_xmean`, `_xwmean`, `_xvar`, `_xmedian`) and shared cores, so it is bit-identical to the R twin. Weights
+  are scaled to [1, 2) before use (H2) — this is what makes tiny weights work and the result independent of
+  the weights' magnitude. The `1e-100` tiny-weight refusal is removed.
+- `_xvar` is a corrected two-pass variance; on a constant differential it is exactly 0, so
+  `minimum_detectable_edge` / `significance_boundary` are exactly 0 there (previously tiny non-zero). k\* is
+  found by an estimate-then-verify search over exact remainders.
+
+### Changed — integer-like arguments refuse non-whole input (parity contract E19 / B4, plus B2 and C-i/C-j; `parity/PARITY.md`, `parity/fixtures/`)
+
+- **E19 (both languages).** `n_boot`, `n_perm`, `B`, `reps`, `block`, `block_size`, `K`, `T`, `n_rep`, `seed`,
+  `mcs_seed` (and `prop22_certifies`'s `k`/`T`) now refuse any non-whole value with the uniform message
+  `"<fn>(): <param> must be a whole number; got <value>."`, byte-identical across R and Python. R previously
+  truncate-and-ran a fractional or numeric-string count (`as.integer`); it no longer does — **a breaking change
+  for code that relied on that coercion**. A whole value given as a float or length-1 vector still coerces and
+  runs; a logical (`TRUE`) is refused (it is not a number). Out-of-range *whole* values keep their existing
+  range wording (e.g. `n_boot=0` → "single positive integer").
+- **C-i / C-j.** `report()` and `resolution_report()` now validate `alpha`/`mcs_alpha` before the
+  model-confidence-set step, so an out-of-range value refuses instead of being swallowed into "undetermined".
+- **B2.** `mcs()` now echoes the original `block` value in its refusal (it printed `NA` before), matching its
+  `B`/`seed` siblings.
+- Measured: 18 Python parity cases and 14 R cases leave `known_failing` (Python 1956→1939, R 49→35); 5 behaviour
+  contracts (B4 ×2, E10, E11, E14) now pass in both languages. Full Python suite green; R parity + unit suites green.
+
+The remaining changes merged since 1.0.4 — the R/Python parity contract and combined test suite, the
+`exchangeable_benchmark` i.i.d.-null caveat, the `breakdown_number()` weight-length check, and the
+pre-release review fixes — are recorded in the sections below.
+
+### Changed — Proposition 2.2 certificate on the equal-weights decision (parity contract item H1, `parity/PARITY.md` section 8.6)
+- `certified_tied_subset()`: weights that pass the uniformity test are replaced by equal weights before the
+  champion and every pairwise k* are computed (Proposition 2.2 is proved for the unweighted k*). Near-uniform
+  weights can change k* on discrete losses, so on such panels the subset can change; for example, losses a
+  4,4,3,2,3,1,1,2,4,3,2,2 / b 2,2,4,0,1,2,3,2,1,0,1,0 / c 3,2,1,2,2,2,2,3,0,0,3,4 with weights cycling 1,
+  1+1e-6, 1-1e-6 gave [b] and now give [b, c]. Exactly equal weights are replaced too, for example:
+  losses a 1e-20 / b 3e-20 (10 periods each) with every weight 1e-310 gave
+  [a, b] and now give [a], the same as without weights. The champion is chosen with equal weights too, so
+  where only the weights break an equal-weights tie the subset can change: losses a 0,3,1,0,3,4,1,1 / b
+  3,1,4,1,1,3,0,0 / c 4,3,4,2,2,1,0,3 with weights cycling 1-1e-6, 1, 1+1e-6 gave [a, b] and now give
+  [a, b, c].
+- `report()`'s PIVOT certificate line is computed on the equal-weights decision for the printed champion. When
+  that decision differs from the printed k* and rival, the line names it ("for the equal-weights statistic, X
+  vs Y has k*=N: ...").
+- Known limitation (H15): k* treats a margin below about 1e-12 of the loss level as a tie, so when per-period
+  loss differences are that small relative to the losses themselves, a consistent lead can get a small k* (or
+  k* = 0, when the whole margin is below that tolerance, including when the pooled winner's own tie rule
+  names the other model) and a false certificate; check the raw
+  differences in that regime. A fix is planned.
+
+### Changed — uniform magnitude caps (R/Python parity contract item E21, `parity/PARITY.md` section 8.4)
+"Before" below means the code just before this change (measured 2026-11-20).
+- **Huge losses are refused everywhere.** Every function that takes losses now refuses any above 1e100 in
+  magnitude, with one message, `loss values must not exceed 1e+100 in magnitude (<where>); ...`. Before,
+  `LossPanel`, `decision_breakdown()` and the functions that call it (`winner_stability()`, `fragility()`,
+  `concentration_share()`, `pivot_agreement()`), `mcs()` and `identified()`/`mcs_size()` refused them in several
+  different wordings, while `pooled_winner()`, `per_period_winner()`, `condorcet_winner()`,
+  `condorcet_status()`, `surprise_concentration()`, `certified_tied_subset()`, `selection_regret()` and the
+  resolution functions (`resolution_report()`, `mcb_bound()`, `minimum_detectable_edge()`,
+  `significance_boundary()`) accepted them and returned results, and `breakdown_number()` returned a wrong k*.
+- **Huge weights are refused everywhere.** Weights above 1e100 are refused with `weights must not exceed
+  1e+100 in magnitude; only relative weights matter, so rescale them.` Before, only the resolution functions
+  (`resolution_report()`, `mcb_bound()`, `minimum_detectable_edge()`, `significance_boundary()`) refused them
+  for their size. `certified_tied_subset()` and `identified()`/`mcs_size()` refused
+  only non-uniform weights, for an unrelated reason, and accepted uniform huge ones; `LossPanel` (and so
+  `report()` and `compare()`), `pooled_winner()`, `decision_breakdown()`, `winner_stability()`, `fragility()`,
+  `concentration_share()`, `pivot_agreement()`, `selection_regret()` and `breakdown_number()` accepted them.
+  Every weight check now goes through one helper (finite, non-negative, not all zero, at most 1e100).
+- **Fewer refusals of tiny weights.** The effective-sample-size check refuses only when the LARGEST weight is
+  below 1e-100 (`the largest weight is below 1e-100; ...`). Discount weights such as 0.9**(T - t) over long
+  panels, whose earliest weights fall below 1e-100, are accepted.
+- **Scale-free uniformity.** The "weights are uniform" test (MCS, Proposition 2.2 certificate, report) runs on
+  w / max(w), so non-uniform weights far below 1 in scale (e.g. `[1e-9, 5e-9]`) are no longer treated as
+  uniform. They now get what any non-uniform weights get: `identified()`, `mcs_size()` and
+  `certified_tied_subset()` refuse them, and every MCS-based output is unavailable for them (`report()`'s verdict
+  reads "not available for this panel", `resolution_report()`'s `identified` and `compare()`'s
+  `old_champion_still_in_mcs` are `None`), where before they reported an MCS result.
+- **MCS weights.** `identified()`/`mcs_size()` validate weights with the shared helper after the panel is built
+  and after the reps and block checks (Python has no worded seed check yet), so negative or wrong-length weights are refused even when uniform
+  (before, they were accepted, and 1 x T non-uniform weights were silently treated as uniform).
+- **Weight shape.** Weights must be one-dimensional. A 2-D array is refused with `weights must be a 1-D array of
+  T values ...`; a scalar is refused too (by the same message, or by `breakdown_number()`'s length check).
+  Before, what happened depended on the function and the data: some accepted 2-D weights (sometimes with a wrong
+  result, e.g. `breakdown_number()` returning k* = 0), others crashed with raw numpy errors or gave unrelated
+  messages.
+- **Messages.** `decision_breakdown()` given an infinite loss now refuses with the non-finite-loss message (it
+  used to give the magnitude message). On the raw-input paths the combined `weights must be finite and of length T` is now two messages
+  (length; non-finite values), a bare string reads `weights must be an array-like of T numeric values (one per
+  period), not a string; ...` (naming `from_forecasts()`'s "count" shorthand), and weights that cannot be
+  converted read `weights must be an array-like of T
+  numeric values (one per period); got ... that could not be converted to a numeric array (...)`.
+  `breakdown_number()` checks lengths, then weights, then finiteness, then magnitude; some invalid inputs now
+  raise `TypeError` where they raised `ValueError`, and the reverse. An integer weight beyond float range, or
+  such an integer loss passed to `pooled_winner()` and the other functions that share its loss check, is refused
+  with a worded `TypeError` instead of a raw `OverflowError` (code catching `OverflowError` there will miss it); `LossPanel.from_losses()`, `mcs()`,
+  `identified()`/`mcs_size()` and `breakdown_number()` still raise the raw error for such a loss (parity
+  contract item H6).
+- **Rounding at the cap.** `compare()`'s churn base rate and `LossPanel.from_forecasts()`'s per-period means
+  (losses and a weights column) are clamped to the range of the values they average, which removes only
+  rounding: `np.mean` / pandas' mean of identical values can land one ulp off them (above the cap at 1e100).
+  Visible effects: `from_forecasts()` used to refuse a panel whose rows were all exactly 1e100 when a period had a
+  few hundred rows (e.g. 463), and now accepts it; and a weights column that repeats one weight on every row of a
+  period now gives that weight exactly, where pandas' mean was sometimes one ulp off -- so statistics computed
+  from such panels can differ from 1.0.4 in the last digit.
+
+### Added — R/Python parity contract and combined test suite
+
+- The cross-language parity contract (`parity/PARITY.md`) and a combined, replayable case suite
+  (`parity/fixtures/cases.json`, replayed by `tests/test_parity_cases.py` and its R twin) now pin that both
+  packages accept and refuse the same inputs, return the same fields, and agree to a relative 1e-12 on every
+  non-random statistic, with cross-language differences tracked as explicit known-failures until closed.
+
+### Changed — statistical honesty
+
+- `exchangeable_benchmark()` now carries the i.i.d.-null caveat its R port added (a statistical-referee finding):
+  the benchmark assumes exchangeable-across-periods losses, which overstates the null spread under the positive
+  autocorrelation typical of forecast loss differentials.
+- `breakdown_number()`'s weight-length check, previously a no-op on some paths (found by the R port's
+  cross-language parity audit), now actually validates the weight vector's length.
+
+### Fixed — pre-release review (2026-12-01, independent oracle + mutation + 6 review lenses)
+
+- **`mcs()` transpose guard** — the one public entry taking a raw T×K array silently returned a meaningless
+  confidence set on a transposed (models-as-rows) array; it now warns (K > T), matching every other entry point.
+- **`report()` MCB-bound line gated** — on an unresolved panel it now reads as a one-sided upper bound that does
+  not establish a real edge exists, rather than implying a possibly-large edge next to a "cannot determine"
+  verdict. Both languages, byte-identical.
+- **Docs** — removed a stale hard test-count that had drifted through five prior corrections (now points at
+  `pytest tests/`); reconciled a power/FDR table that differed between `mcs.py` and `EVALUATION_CARD.md` (the
+  card is now the single source of record); softened a "validated at" overstatement; added a README "Gotchas:
+  choosing the right field" section (concentration vs concentration_share, the binding-opponent rules, mcs
+  indices vs names, `None`-as-undetermined); aligned the shipped `examples/quickstart.py` reading with
+  `report()`'s framing.
+
 ## [1.0.4] — 2026-10-12
 
 **PUBLISHED 2026-10-12**: GitHub release live, Zenodo minted the version DOI `10.5281/zenodo.23322466`

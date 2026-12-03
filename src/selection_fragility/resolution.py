@@ -7,12 +7,17 @@ power calculation (MDE, MCB) or a deterministic leave-one-out empirical quantity
 That absence of a null is itself the point: most of this design needs no simulated null at all, unlike
 the retired `fragile`/`screen` verdict it replaces.
 """
+import warnings
+
 import numpy as np
 from scipy.stats import t as tdist
 
 from .fragility import (_as_loss_dict, _validate_losses, pooled_winner, _MAX_ABS_LOSS, _unwrap_panel,
-                         _MARGIN_REL_FLOOR)
+                         _MARGIN_REL_FLOOR, _pooled_winner_core, _r_echo,
+                         _require_whole, _I32_MAX)
+from ._exact import _scale_weights, _xsum, _xvar, _xwmean, _xmean
 from .identify import _validate_alpha
+from .prop22 import _weights_are_uniform   # D3 (parity): same uniformity gate R's warning uses
 
 
 def _validate_one_sided(alpha, power=None):
@@ -34,7 +39,10 @@ def _validate_one_sided(alpha, power=None):
                           f"would make the critical value non-positive, so the reported bound could "
                           f"come out TIGHTER than the observed edge it is supposed to bound); got {alpha}.")
     if power is not None:
-        _validate_alpha(power)
+        # F-1 (parity, 2026-12-02): pass name="power" so an out-of-(0,1) power (e.g. 1.5) refuses with
+        # "power must be strictly between 0 and 1 ...", matching R's .validate_alpha(power, name="power")
+        # (R/resolution.R:18); without the name it said "alpha must be ...". The power>0.5 check follows.
+        _validate_alpha(power, name="power")
         if power <= 0.5:
             raise ValueError(f"power must be > 0.5 (a power target at or below a coin flip is not a "
                               f"real power target, and makes the minimum detectable edge go "
@@ -47,40 +55,26 @@ def _effective_n(w):
     # falls toward 1 as weight concentrates onto a single period. See `_weighted_se`'s comment for
     # why this alone is not sufficient -- the variance ESTIMATE also has to stay unweighted.
     #
-    # CONFIRMED REGRESSION (unconstrained re-audit, 2026-08-17): fragility.py's `_MAX_ABS_LOSS` caps
-    # LOSS magnitude everywhere (panel.py, identify.py, fragility.py itself), but nothing capped
-    # WEIGHT magnitude anywhere in the package -- `_validate_weights`/`_validate_losses`'s weight
-    # checks only require finite/non-negative/not-all-zero. Squaring a weight here overflows float64
+    # CONFIRMED REGRESSION (unconstrained re-audit, 2026-08-17; at the time nothing capped WEIGHT
+    # magnitude -- since E21 the shared weight helper caps every weight at 1e100): Squaring a weight here overflows float64
     # (~1.8e308) once weights reach ~1e155, silently returning NaN with zero exception and zero
     # visible warning at the call site. Verified directly: uniform w=full(30, 1e160) -- passes every
     # existing weight-validity check, including the MCS uniformity gate -- made resolution_report()
     # return a fully-formed dict with mde=nan, significance_boundary=nan, resolved=False, no error at
-    # all. Same defect class already fixed twice on the loss side; applying the identical guard here.
+    # all.
     w = np.asarray(w, float)
+    # Not reachable through the public functions (the shared weight helper refuses such weights first);
+    # kept so a future path that skips validation cannot return NaN silently. Tested directly.
     if np.any(np.abs(w) > _MAX_ABS_LOSS):
-        raise ValueError(f"weight magnitude above {_MAX_ABS_LOSS:.0e}, far beyond any real observation-"
-                          f"count or frequency weight -- squaring it overflows float64 silently. Check "
-                          f"for a units/scaling bug upstream.")
-    # FIXED 2026-09-02 (10-agent code-review pass, CONFIRMED SEV-1 finding): the check above guards
-    # the OVERFLOW direction only. A weight vector at denormal magnitude (individually finite,
-    # non-negative, non-zero -- passes every existing validation gate, including this function's
-    # own upper-bound check and panel.py's _validate_weights) makes `w**2` UNDERFLOW to exactly 0.0
-    # once |w| drops below ~1.5e-154, producing 0.0/0.0=nan here with only an easily-missed
-    # RuntimeWarning, not an exception. That NaN then propagates through _weighted_se into
-    # mde/significance_boundary/mcb_bound, and because NaN comparisons are always False in Python,
-    # `resolved = bool(observed_edge >= sig_boundary)` silently flips to False -- even for a
-    # maximally decisive true edge. Demonstrated: w=full(T, 1e-200) (all-uniform, so this is
-    # nominally a documented no-op rescaling, exactly the case _effective_n's own docstring says
-    # must be scale-invariant) flipped a 99-point, every-period-decisive edge from resolved=True to
-    # resolved=False with zero error. Symmetric with the upper bound above (1e-100 is
-    # _MAX_ABS_LOSS's reciprocal): well outside any real observation-count or frequency weight's
-    # range, with a huge safety margin before squaring risks underflow.
-    if np.any((w != 0) & (np.abs(w) < 1e-100)):
-        raise ValueError(f"weight magnitude below 1e-100 (and nonzero) -- squaring it underflows "
-                          f"float64 silently, corrupting the effective-sample-size computation with "
-                          f"a NaN that then propagates through every resolution-report statistic. "
-                          f"Check for a units/scaling bug upstream.")
-    return float(np.sum(w) ** 2 / np.sum(w ** 2))
+        raise ValueError(f"weights must not exceed {_MAX_ABS_LOSS:.0e} in magnitude; only relative weights "
+                         f"matter, so rescale them.")
+    # E21 (parity/PARITY.md section 8.4): only "every weight tiny" is a hazard here (S(w*w) = 0, so
+    # n_eff = 0/0); a bound on EACH weight refused legitimate weights such as 0.9**(T - t) over long T.
+    # S17 (parity/PARITY.md 8.2): (S(u) * S(u)) / S(u * u) on the scaled weights u, so tiny weights no longer
+    # need refusing (the old 1e-100 refusal is gone; all-zero weights keep the existing message).
+    u = _scale_weights(w)
+    su = _xsum(u)
+    return (su * su) / _xsum(u * u)
 
 
 def _weighted_se(diff, w):
@@ -144,7 +138,7 @@ def _weighted_se(diff, w):
     if T < 2:
         raise ValueError(f"need at least 2 periods to estimate a standard error; got T={T}.")
     n_eff = _effective_n(w)
-    var = float(np.var(diff, ddof=1))
+    var = _xvar(diff)   # S18: 8.1's corrected two-pass variance
     return float(np.sqrt(var) / np.sqrt(n_eff))
 
 
@@ -186,7 +180,9 @@ def _binding_rival(L, w, champ):
     RAW un-normalized margins like `_edge_components`'s own `M = sum(w*diff)`, not for a ratio) and
     the w*1e-6 repro above still flipped `binding_rival` -- caught by re-running that exact repro
     against the fix before trusting it."""
-    means = {m: float(np.average(np.asarray(L[m], float), weights=w)) for m in L}
+    u = _scale_weights(w)   # S3 (parity/PARITY.md 8.2): exact means on the scaled weights; 8.1's tie floor
+    su = _xsum(u)
+    means = {m: _xwmean(np.asarray(L[m], float), u, su) for m in L}
     rivals = [m for m in L if m != champ]
     dists = {m: abs(means[m] - means[champ]) for m in rivals}
     best_dist = min(dists.values())
@@ -213,8 +209,10 @@ def _edge_components(L, w):
     lb = np.asarray(L[rival], float)
     diff = lb - la
     se = _weighted_se(diff, w)
-    mean_champ = float(np.average(la, weights=w))
-    mean_rival = float(np.average(lb, weights=w))
+    u = _scale_weights(w)   # S4 (parity/PARITY.md 8.2): exact means on the scaled weights
+    su = _xsum(u)
+    mean_champ = _xwmean(la, u, su)
+    mean_rival = _xwmean(lb, u, su)
     return champ, rival, diff, se, mean_champ, mean_rival
 
 
@@ -369,10 +367,11 @@ def mcb_bound(L, w=None, alpha=0.05):
     models = list(L)
     _champ, _rival, diff, se, mean_champ, _mean_rival = _edge_components(L, w)
     n_rivals = len(models) - 1
-    point = float(np.average(diff, weights=w))   # kept as np.average(diff, ...), not mean_rival -
-    # mean_champ, to preserve the exact prior floating-point computation path bit-for-bit (pure
-    # refactor, zero behavior change) rather than a mathematically-equivalent but not bit-identical
-    # alternative.
+    # S5 (parity/PARITY.md 8.2): the point is the exact weighted mean of the per-period differences,
+    # S(u * diff) / S(u) on the scaled weights -- the correctly rounded value, identical in R -- not
+    # mean_rival - mean_champ, which rounds twice.
+    u = _scale_weights(w)
+    point = _xwmean(diff, u, _xsum(u))
     #
     # CONFIRMED REGRESSION (real end-to-end practitioner workflow audit, 2026-08-17): same z-vs-t
     # issue as `significance_boundary` -- `se` is estimated from the same small sample, so the
@@ -412,6 +411,16 @@ def selection_regret(L, weights=None, *, w=None):
     w = np.ones(T) if weights is None else np.asarray(weights, float)
     if T < 3:
         raise ValueError(f"need at least 3 periods for leave-one-period-out selection_regret; got T={T}.")
+    # F-2 (parity, 2026-12-02): if all positive weight sits on a single period, leaving that period out
+    # yields a fold with no weight to pick a champion from. Mirrors R/resolution.R:259-264; `position`
+    # is R's which(wv > 0) -- the 1-based index of the single positive weight.
+    _pos = np.flatnonzero(w > 0)
+    if _pos.size == 1:
+        raise ValueError(
+            f"selection_regret(): all of the positive weight is on a single period (position {int(_pos[0]) + 1}), so "
+            f"leaving that period out leaves a fold with no weight to pick a champion from. Spread the "
+            f"weight across at least two periods, or drop the zero-weight periods before calling."
+        )
     models = list(L)
     M = {m: np.asarray(L[m], float) for m in models}
     regrets = np.empty(T)
@@ -425,10 +434,11 @@ def selection_regret(L, weights=None, *, w=None):
         # (including the whole-panel champion selection_regret is itself benchmarked against
         # implicitly) goes through. Routed through pooled_winner() so a fold's champion always
         # agrees with what the rest of the package would call the champion on that same fold.
-        fold_champ = pooled_winner({m: M[m][keep] for m in models}, w[keep])
+        fold_champ = _pooled_winner_core({m: M[m][keep] for m in models}, w[keep])   # loops call cores
         best_at_t = min(M[m][t] for m in models)
         regrets[t] = M[fold_champ][t] - best_at_t
-    return float(np.average(regrets, weights=w))
+    u = _scale_weights(w)   # S6 (parity/PARITY.md 8.2): the exact weighted mean on the scaled weights
+    return _xwmean(regrets, u, _xsum(u))
 
 
 def resolution_report(L, w=None, alpha=0.05, power=0.80, mcs_alpha=0.10, mcs_seed=0):
@@ -470,6 +480,22 @@ def resolution_report(L, w=None, alpha=0.05, power=0.80, mcs_alpha=0.10, mcs_see
     """
     from .identify import identified as _identified
 
+    # ENTRY-GUARD ORDER (parity, 2026-12-02): validate the scalar args mcs_alpha then mcs_seed BEFORE
+    # unwrapping/validating the losses, mirroring R/resolution.R:332-340 (mcs_alpha -> mcs_seed ->
+    # losses). R refuses a bad mcs_alpha/mcs_seed even when the losses are ALSO bad (e.g. <2 models);
+    # Python previously validated losses first, so a simultaneously-bad input surfaced the losses error
+    # where R surfaced the mcs_alpha one. The individual messages were already byte-identical to R
+    # (contract E10, cases.json c02325); only their ORDER relative to the losses checks is corrected.
+    # C-i (2026-11-25): mcs_alpha must also be validated BEFORE the _identified() try/except below, whose
+    # "undetermined" fallback exists only for the non-uniform-weight MCS refusal, not a bad mcs_alpha.
+    _validate_alpha(mcs_alpha, name="mcs_alpha")
+    # R refuses a string/length!=1-vector/negative/overflow/non-whole mcs_seed with "resolution_report():
+    # mcs_seed must be a single non-negative integer; got <x>." (E19 whole-number contract). This must
+    # also precede the _identified() try/except so a bad seed is not swallowed into "undetermined".
+    _msi = _require_whole(mcs_seed, "mcs_seed", "resolution_report(): ")
+    if _msi < 0 or _msi > _I32_MAX:
+        raise ValueError(f"resolution_report(): mcs_seed must be a single non-negative integer; got {_r_echo(mcs_seed)}.")
+    mcs_seed = _msi
     L, w = _unwrap_panel(L, w)
     L = _as_loss_dict(L)
     T = _validate_losses(L, w)
@@ -515,6 +541,33 @@ def resolution_report(L, w=None, alpha=0.05, power=0.80, mcs_alpha=0.10, mcs_see
             fragility_read = "undetermined"
         else:
             fragility_read = "resolved"
+
+    # D3 (R/Python parity, 2026-12-01): weight-volatility screening warning. Non-uniform weights that
+    # correlate POSITIVELY with the per-period differential's squared residuals can make _weighted_se()
+    # (RAW unweighted variance) understate the true SE. Byte-identical to R's resolution.R: gated on
+    # `resolved` (not fragility_read), only the closest-mean rival's differential, CV>0.3 then r>0.2.
+    if resolved and len(ww) >= 4 and not _weights_are_uniform(ww):
+        uw = _scale_weights(ww)
+        cv_w = float(np.sqrt(_xvar(uw)) / _xmean(uw))
+        if np.isfinite(cv_w) and cv_w > 0.3:
+            _c, _rv, _diff, _se, _mc, _mr = _edge_components(L, ww)
+            dd = _diff - _xmean(_diff)
+            resid2 = dd * dd
+            with np.errstate(invalid="ignore"):
+                wv_cor = float(np.corrcoef(ww, resid2)[0, 1])
+            if np.isfinite(wv_cor) and wv_cor > 0.2:
+                warnings.warn(
+                    f"resolution_report(): weights are non-uniform (CV={cv_w:.2f}) and POSITIVELY correlate with "
+                    f"the per-period differential's volatility (r={wv_cor:.2f}) -- .weighted_se() uses the RAW, "
+                    f"UNWEIGHTED variance (only the effective-sample-size denominator uses the weights), "
+                    f"which can understate the true SE when high-weight periods are also the volatile ones. "
+                    f"This is a CHEAP SCREENING HEURISTIC on one realization of the data, not a confirmed "
+                    f"diagnosis -- it can and does fire on panels where the understatement isn't actually "
+                    f"severe, especially at small T. Treat it as a prompt to sanity-check this 'resolved' "
+                    f"read yourself, not as proof the read is wrong; see resolution_report()'s @section "
+                    f"Assumption for the confirmed scope of this issue.",
+                    UserWarning, stacklevel=2,
+                )
 
     return {
         # ADDED 2026-09-10 (round-6 stress-review, api_consistency lens): `champ` was already

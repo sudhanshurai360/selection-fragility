@@ -133,8 +133,11 @@ exhaustion/validation/API-alias fixes (still under the same unpublished `[1.0.3]
 ships): 553 had itself gone stale after three more regression tests landed for that round's own CLI-
 encoding, unpivoted-long-frame-warning, and ragged-array fixes. This is the number that ships with
 v1.0.3 -- no further review round is planned after this one.
-The real, current count (`pytest tests/`, verified directly) is **556 passed, 1 xfailed**.
-It includes golden-value regression tests locking down `k_star`, MCS survivor sets, and every
+**DRIFT-PROOFED 2026-12-01** (pre-release validation): the five corrections above are evidence that a
+hard pass-count in prose goes stale every review round, so this section no longer quotes one. Run
+`pytest tests/` for the current count on your checkout (the full suite passes; some cross-language
+parity tests skip cleanly when the optional `parity/` fixtures are not present, as in a plain PyPI
+install). The suite includes golden-value regression tests locking down `k_star`, MCS survivor sets, and every
 headline statistic against known-correct fixtures, and (as noted above) the MCS implementation is
 independently cross-checked against `arch`'s. There is also a CI matrix
 (`.github/workflows/selection-fragility-test.yml`, at this repo's own root) verifying a clean

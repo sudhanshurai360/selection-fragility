@@ -20,7 +20,10 @@ import pytest
 
 from selection_fragility.panel import LossPanel
 from selection_fragility.fragility import decision_breakdown, winner_stability, _MAX_ABS_LOSS
-from selection_fragility.mcs import mcs, _MAX_ABS_LOSS as _MCS_MAX_ABS_LOSS
+from selection_fragility.mcs import mcs
+# E21 (parity/PARITY.md section 8.4): mcs() now caps losses through the shared helper, so the cap has one
+# home, fragility._MAX_ABS_LOSS (mcs.py's own copy was removed).
+_MCS_MAX_ABS_LOSS = _MAX_ABS_LOSS
 
 
 def _write_raw(payload_str):
@@ -88,7 +91,11 @@ def test_load_rejects_oversized_labels_in_hand_forged_file():
 def test_load_rejects_truncated_json():
     path = _write_raw('{"losses": {"a": [1,2,')
     try:
-        with pytest.raises(json.JSONDecodeError):
+        # F08b (R/Python parity, 2026-12-01): LossPanel.load() now wraps the parser error and raises
+        # R's worded message for any invalid JSON (truncated JSON is invalid JSON). Previously this
+        # leaked a raw json.JSONDecodeError; the parity fix surfaces it as a domain ValueError naming
+        # the file. (JSONDecodeError is itself a ValueError subclass; the point is the worded message.)
+        with pytest.raises(ValueError, match="is not valid JSON"):
             LossPanel.load(path)
     finally:
         os.remove(path)
@@ -108,25 +115,23 @@ def test_breakdown_number_accepts_exactly_at_magnitude_boundary():
 def test_breakdown_number_rejects_just_over_magnitude_boundary():
     T = 20
     L = {"a": np.full(T, _MAX_ABS_LOSS * 1.0000001), "b": np.full(T, _MAX_ABS_LOSS * 0.99)}
-    with pytest.raises(ValueError, match="exceeds"):
+    with pytest.raises(ValueError, match=r"must not exceed 1e\+100 in magnitude \(model 'a'\)"):
         decision_breakdown(L, np.ones(T))
 
 
 def test_mcs_own_magnitude_guard_rejects_overflow():
-    """ROUND-7 MUTATION-TESTING GAP (2026-08-27): `mcs.py`'s own `_MAX_ABS_LOSS` overflow guard
-    (mcs.py, inside mcs() itself) is a SEPARATE check from fragility.py's `_MAX_ABS_LOSS` guard
-    exercised by the two tests above -- decision_breakdown()'s guard does not protect a direct
-    mcs() call, and nothing in the suite called mcs() with an overflowing panel. Confirmed by
-    actually disabling mcs.py's guard and re-running the full suite: 0 failures. This is exactly
-    the scenario the guard's own docstring warns about -- float64 silently overflows the bootstrap
-    se computation and can crown an astronomical-magnitude model a spurious MCS survivor depending
-    on column order (the round-1 bug this guard was originally added to fix)."""
+    """ROUND-7 MUTATION-TESTING GAP (2026-08-27, historical): mcs() then had its own copy of the cap, a
+    separate check from fragility.py's, and nothing in the suite called mcs() with an overflowing panel
+    (disabling that guard left the suite green). Since E21 (parity/PARITY.md section 8.4) mcs() caps
+    through the shared _check_loss_magnitude; this test keeps a direct mcs() call on an overflowing
+    panel, because float64 silently overflows the bootstrap se and can crown an astronomical-magnitude
+    model a spurious MCS survivor depending on column order (the round-1 bug the cap fixed)."""
     T = 10
     L = np.column_stack([
         np.full(T, 1e200),
         np.random.default_rng(0).normal(1.0, 0.2, T),
     ])
-    with pytest.raises(ValueError, match=r"(?i)exceeds"):
+    with pytest.raises(ValueError, match=r"must not exceed 1e\+100 in magnitude \(the loss matrix\)"):
         mcs(L, B=50, block=1, seed=0)
 
 
@@ -439,7 +444,7 @@ def test_identify_shrinks_block_at_least_T_instead_of_faking_point_identificatio
         mcs_size({f"m{j}": rng.normal(1, 0.2, 6) for j in range(3)}, block_size=6)
 
 
-def test_identify_rejects_nonpositive_reps_and_block_size():
+def test_identify_rejects_negative_reps_and_block_size():
     from selection_fragility.identify import mcs_size
 
     rng = np.random.default_rng(0)
@@ -447,7 +452,14 @@ def test_identify_rejects_nonpositive_reps_and_block_size():
     with pytest.raises(ValueError, match=r"(?i)reps"):
         mcs_size(L, reps=0)
     with pytest.raises(ValueError, match=r"(?i)block_size"):
-        mcs_size(L, block_size=0)
+        mcs_size(L, block_size=-1)
+    # block_size=0 is R's documented "iid resampling" sentinel (R/identify.R's bound is < 0), ACCEPTED
+    # rather than refused -- parity E9 (2026-12-01). Python was previously over-strict here, refusing 0
+    # with a "positive integer" message that diverged from the R twin; the twin now matches R (0 runs,
+    # translated to arch's circular block length 1 = iid). Negative/overflow block_size still refused above.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        mcs_size(L, block_size=0)  # must not raise
 
 
 def test_pivot_agreement_rejects_nonpositive_n_boot_and_bad_frac():

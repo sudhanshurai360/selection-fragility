@@ -368,6 +368,15 @@ class TestProp22Inversion:
     def test_kstar_equals_T_no_constraint(self):
         assert prop22_certifies(30, T=30) in (None, "not_applicable", False)
 
+    def test_f05_non_scalar_arg_refused_as_single_value(self):
+        """F-5 parity (2026-12-02): a non-scalar k/T/z refuses with the length guard
+        "...requires k, T, z to each be a single value -- got length(k)=..." BEFORE the finite check
+        (which would raw-crash on math.isfinite([1,2])). Mirrors R/prop22.R:40-44."""
+        with pytest.raises(ValueError, match=r"each be a single value -- got length\(k\)=2"):
+            prop22_certifies([1, 2], T=10)
+        with pytest.raises(ValueError, match=r"each be a single value -- got length\(k\)=1, length\(T\)=2"):
+            prop22_certifies(1, T=[10, 20])
+
     def test_real_panel_19_of_24_certified(self, real_cells, real_series_list):
         """UPDATED 2026-08-29 (11-angle review finding): the panel shrank 13->12 series / 26->24
         cells when the main repo dropped UMCSENT for a confirmed U-Michigan licensing restriction

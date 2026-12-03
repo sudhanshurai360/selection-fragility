@@ -33,6 +33,12 @@ authors:
 # event happened, never guessed or bumped in advance.
 # UPDATED 2026-10-12: v1.0.4 released (GitHub release published, Zenodo minted the version DOI). The three
 # fields below were read directly from the live record (zenodo.org/doi/10.5281/zenodo.23322466), not guessed.
+# RELEASE TODO (2.0.0, prepared 2026-12-01): the code is at version 2.0.0 (pyproject.toml, __init__.py) and
+# CHANGELOG.md has the "## [2.0.0] — unreleased" entry, but THESE THREE fields and the identifiers DOI below
+# still describe the LIVE 1.0.4 release — deliberately, per the discipline above. At the actual 2.0.0 release:
+# publish the GitHub release, let Zenodo mint a NEW version DOI (NOT the 1.0.4 one), then set
+# version -> 2.0.0, date-released -> the real date, and identifiers.value -> the new DOI, all read from the
+# live record. Until then this file correctly cites what is actually downloadable.
 date-released: "2026-10-12"
 version: 1.0.4
 license: MIT

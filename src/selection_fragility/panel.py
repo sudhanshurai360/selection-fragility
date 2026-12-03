@@ -14,7 +14,7 @@ import warnings
 import numpy as np
 import pandas as pd
 
-from .fragility import _MAX_ABS_LOSS
+from .fragility import _MAX_ABS_LOSS, _check_loss_magnitude
 
 
 def _is_pandas(obj):
@@ -44,13 +44,38 @@ def _validate_weights(w, T):
             f"got {w!r}. The 'count' shorthand is only accepted by LossPanel.from_forecasts() "
             f"(weight each period by its row count) -- from_losses() has no string shorthand."
         )
+    # E6 (R/Python parity): R checks is.logical(w) BEFORE numeric coercion (panel.R:85) and refuses a
+    # logical (TRUE/FALSE) weights vector outright rather than silently coercing bool->1/0. Match that:
+    # a bool list/tuple, a bool-dtype ndarray, or a bool-dtype Series is "logical". R echoes the raw
+    # vector via paste(w, collapse=", ") -- NO format(), so UNPADDED -- hence the manual TRUE/FALSE join
+    # (not _r_echo, which pads).
+    _is_logical = (
+        isinstance(w, (bool, np.bool_))
+        or (isinstance(w, np.ndarray) and w.dtype == bool)
+        or (isinstance(w, pd.Series) and w.dtype == bool)
+        or (isinstance(w, (list, tuple)) and len(w) > 0 and all(isinstance(x, (bool, np.bool_)) for x in w))
+    )
+    if _is_logical:
+        # np.atleast_1d so a scalar bool or a 0-d bool array (np.array(True)) echoes without a raw
+        # "iteration over a 0-d array" TypeError -- R's is.logical(TRUE) still emits the worded error on a
+        # scalar logical, so a scalar must reach THIS message, not a later shape error.
+        raise ValueError(
+            f"weights must be a numeric vector of {T} values (one per period), not logical "
+            f"(TRUE/FALSE); got {', '.join('TRUE' if x else 'FALSE' for x in np.atleast_1d(w))}."
+        )
     try:
         w = np.array(w, dtype=float, copy=True)
-    except (TypeError, ValueError) as e:
+    except (TypeError, ValueError, OverflowError) as e:   # OverflowError: an int beyond float range
         raise TypeError(
             f"weights must be an array-like of {T} numeric values (one per period); got "
             f"{type(w).__name__} that could not be converted to a numeric array ({e})."
         ) from e
+    if w.ndim != 1:
+        # E21 review: a scalar or a 2-D array passed this helper and then crashed later with raw numpy
+        # errors ("Axis must be specified ...", len() of unsized object). R reads a matrix of weights as
+        # a vector; aligning the shapes is part of E6 (parity/PARITY.md).
+        raise ValueError(f"weights must be a 1-D array of {T} values (one per period); got an array of "
+                         f"shape {w.shape}.")
     if w.size != T:
         raise ValueError(f"weights must have length {T} (one per period); got length {w.size}.")
     if not np.all(np.isfinite(w)):
@@ -60,6 +85,9 @@ def _validate_weights(w, T):
                           "not signed contributions.")
     if np.all(w == 0):
         raise ValueError("weights are all zero; at least one period must carry positive weight.")
+    if np.any(w > _MAX_ABS_LOSS):   # E21 (parity/PARITY.md section 8.4): the cap is checked last
+        raise ValueError(f"weights must not exceed {_MAX_ABS_LOSS:.0e} in magnitude; only relative weights "
+                         f"matter, so rescale them.")
     return w
 
 
@@ -121,11 +149,21 @@ def _check_metadata_columns(models, T):
         return
     for name, arr in models.items():
         if _looks_like_metadata_column(arr, T):
+            # F-10 (parity, 2026-12-02): append R's placeholder/toy-data hint (R/panel.R:44-52) so the
+            # message matches the R twin and tells a user experimenting with hand-typed sequences how to
+            # proceed. The code example is Python-idiomatic (np.arange / default_rng().normal) where R's reads
+            # "1:5 + rnorm(5, 0, 0.01)" -- a language-native code snippet, like the other idiom cases;
+            # the prose (incl. "add a little noise") is byte-identical to R. ("dict" vs R's "named list"
+            # in the first half is the pre-existing F-11 container-noun idiom, unchanged.)
             raise ValueError(
                 f"column '{name}' looks like a categorical/metadata column (an exact arithmetic "
                 f"sequence or a short repeating pattern across {T} periods), not a per-period "
                 f"loss -- a stray metadata column must never be silently crowned a model. Drop "
-                f"it, or build the panel from an explicit dict of the real model columns only."
+                f"it, or build the panel from an explicit dict of the real model columns only. "
+                f"(If this is placeholder/toy data you typed by hand, e.g. np.arange(1, 6) or "
+                f"np.arange(2, 7), that's exactly the kind of exact arithmetic sequence this check "
+                f"exists to catch -- add a little noise, e.g. np.arange(1, 6) + "
+                f"np.random.default_rng(0).normal(0, 0.01, 5), to try the package with fake numbers.)"
             )
 
 
@@ -259,11 +297,7 @@ class LossPanel:
             # on the FINAL loss_dict shared by every from_losses() input path (DataFrame/dict/
             # ndarray), covers all of them uniformly. No real per-period loss metric approaches
             # this magnitude; 1e100 is a huge margin below where the overflow actually starts.
-            if np.any(np.abs(np.asarray(v, float)) > _MAX_ABS_LOSS):
-                raise ValueError(f"model '{m}' has a loss magnitude above {_MAX_ABS_LOSS:.0e}, far beyond any real "
-                                  f"per-period loss metric -- arithmetic at this scale silently overflows "
-                                  f"float64 downstream and produces meaningless results rather than a "
-                                  f"clear error. Check for a units/scaling bug upstream.")
+            _check_loss_magnitude(v, f"model '{m}'")
 
         _check_K_vs_T(len(loss_dict), T)
 
@@ -293,6 +327,16 @@ class LossPanel:
             # periods) -- exactly the "entirely due to new data" signal this diagnostic exists to
             # give, silently backwards. Enforcing uniqueness at construction, matching the DataFrame
             # path, closes this at the source rather than needing per-consumer defenses.
+            # E4 (R/Python parity): R refuses labels containing NA (anyNA(as.character(labels)),
+            # panel.R:256) BEFORE the duplicate check. Mirror as.character's NA semantics EXACTLY: reject
+            # R's NA analogs -- None, pd.NA, pd.NaT, np.datetime64('NaT') -- but KEEP a numeric NaN of ANY
+            # width, because as.character(NaN) == "NaN" is NOT NA, so R accepts a numeric-NaN label as the
+            # string "NaN". pd.isna() catches every missing-value type; the `not isinstance(l, (float,
+            # np.floating))` exclusion keeps a python float AND every numpy float width (float16/32/64) NaN,
+            # rejecting only the genuine missing-value types.
+            if any(l is None or (pd.isna(l) and not isinstance(l, (float, np.floating))) for l in final_labels):
+                raise ValueError("labels must not contain NA/NULL values -- every period needs a real "
+                                  "identity for compare() to match on.")
             if len(set(str(l) for l in final_labels)) != T:
                 dupes = sorted({str(l) for l in final_labels if
                                  sum(str(x) == str(l) for x in final_labels) > 1})
@@ -372,6 +416,14 @@ class LossPanel:
     def _from_dict(data):
         if len(data) == 0:
             raise ValueError("empty dict passed to from_losses(); need at least 2 models.")
+        # E7 (R/Python parity): R refuses a list with any empty/NA name (panel.R:283
+        # `is.null(nm) || anyNA(nm) || any(nm == "")`) BEFORE the name-collision check. A Python dict
+        # always has keys, but a key can be the empty string "" (or None, the NA-name analog). Message
+        # is byte-identical to R after the harness's LossPanel.from_losses->loss_panel normalization;
+        # "list" is kept verbatim from R (R=source of truth) even though the Python input is a dict.
+        if any(k is None or k == "" for k in data.keys()):
+            raise ValueError("LossPanel.from_losses() needs a NAMED list (one name per model); got an "
+                              "unnamed, NA-named, or empty-named list.")
         _check_no_str_collision(data.keys())
         vals = list(data.values())
         # FIXED 2026-09-02 (10-agent code-review pass, CONFIRMED SEVERE finding, independently
@@ -733,7 +785,12 @@ class LossPanel:
                     f"period gets. This usually means '{m}' is missing a forecast for some rows; "
                     f"consider dropping or imputing them before building a LossPanel."
                 )
-            per_period = tmp.groupby("_period")["_e"].mean()
+            # .clip(min, max) of the rows being averaged: a true mean lies between them, so this only
+            # removes rounding -- pandas' mean of n copies of 1e100 can land one ulp above 1e100 (e.g.
+            # n = 463), which E21's cap then refused although every row was legal (E21 review round 2;
+            # same rule as compare()'s churn weight).
+            g = tmp.groupby("_period")["_e"]
+            per_period = g.mean().clip(lower=g.min(), upper=g.max())
             if metric == "rmse":
                 per_period = np.sqrt(per_period)
             if period_order is None:
@@ -763,11 +820,7 @@ class LossPanel:
             # Same magnitude sanity check as from_losses() -- see its comment for the full story.
             # A computed loss (e.g. MSE on an unscaled raw-dollar y_true/y_pred pair) can reach this
             # magnitude even when neither NaN nor inf individually.
-            if np.any(np.abs(arr) > _MAX_ABS_LOSS):
-                raise ValueError(f"model '{m}' has a computed loss magnitude above {_MAX_ABS_LOSS:.0e}, far beyond "
-                                  f"any real per-period loss metric -- arithmetic at this scale silently "
-                                  f"overflows float64 downstream. Check for a units/scaling bug in "
-                                  f"y_true/y_pred, or use a scale-invariant metric.")
+            _check_loss_magnitude(arr, f"model '{m}'")
         _check_K_vs_T(len(losses), T)
 
         if weights is None:
@@ -785,7 +838,17 @@ class LossPanel:
         elif isinstance(weights, str):
             if weights not in df.columns:
                 raise ValueError(f"weights column '{weights}' not found in the frame.")
-            wcol = df.groupby(period)[weights].mean().reindex(period_order)
+            gw = df.groupby(period)[weights]
+            wcol = gw.mean()
+            with warnings.catch_warnings():
+                # an object-dtype numeric column makes pandas warn about downcasting inside clip; the
+                # values are unchanged (E21 review round 3)
+                warnings.simplefilter("ignore", FutureWarning)
+                wcol = wcol.clip(lower=gw.min(), upper=gw.max())
+            # clip: rounding only (see above). It also binds routinely, not just at the cap: a column repeating
+            # one weight per period has a pandas mean one ulp off that weight for some values, and the clip
+            # restores the exact weight (10-agent audit, 2026-11-20).
+            wcol = wcol.reindex(period_order)
             w = _validate_weights(wcol.to_numpy(float), T)
         else:
             w = _validate_weights(weights, T)
@@ -850,13 +913,32 @@ class LossPanel:
         # everywhere downstream with no re-checking. Routing through `.from_losses()` closes all of
         # this at once by construction, since a save()/load() round trip is just another way of
         # constructing a panel and deserves the exact same guarantees as building one fresh.
+        # F08a (R/Python parity): R checks file.exists(path) first (panel.R:602) and raises a worded
+        # error; Python's bare open() raised a raw FileNotFoundError. Match R's message (the
+        # LossPanel.load->load_loss_panel prefix is equated by the parity harness's literal rules).
+        if not os.path.exists(path):
+            raise ValueError(f"LossPanel.load(): file '{path}' does not exist.")
         with open(path, encoding="utf-8") as f:
             def _reject_json_extensions(token):
                 raise ValueError(f"malformed LossPanel file: bare '{token}' is not valid JSON (Python's "
                                   f"json module accepts it as a non-standard extension, but a NaN/Infinity "
                                   f"loss or weight must never load silently) -- the file at '{path}' is "
                                   f"either corrupted or was not produced by LossPanel.save().")
-            payload = json.load(f, parse_constant=_reject_json_extensions)
+            # F08b (R/Python parity): R wraps the JSON parse and raises "... is not valid JSON (<reason>)."
+            # (panel.R:613); Python's bare json.load raised a raw JSONDecodeError. Match R's wording. The
+            # parenthetical reason is the underlying parser's own message (language-native). The
+            # parse_constant ValueError above (bare NaN/Infinity) is a DIFFERENT, more specific message and
+            # is intentionally NOT caught here.
+            try:
+                payload = json.load(f, parse_constant=_reject_json_extensions)
+            except (json.JSONDecodeError, UnicodeDecodeError, RecursionError) as e:
+                # R's load wraps parse errors in a worded message (tryCatch(error=...), panel.R:607).
+                # Mirror that for the parse errors json.load can raise: JSONDecodeError (syntax),
+                # UnicodeDecodeError (a non-UTF-8/binary file -- a ValueError but NOT a JSONDecodeError
+                # subclass), and RecursionError (deeply-nested JSON). We deliberately do NOT use a blanket
+                # `except Exception`: the parse_constant callback's ValueError (bare NaN/Infinity) must
+                # keep its own more-specific "malformed LossPanel file" message, so it is left uncaught.
+                raise ValueError(f"LossPanel.load(): '{path}' is not valid JSON ({e}).") from e
         # FIXED 2026-09-02 (10-agent code-review pass, CONFIRMED UX GAP): a well-formed JSON file
         # that simply isn't a LossPanel (wrong file, export from something else) used to raise a
         # bare KeyError('losses') here -- str(e) is just "'losses'", giving no indication of what

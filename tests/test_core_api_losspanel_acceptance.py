@@ -56,6 +56,24 @@ def test_per_period_winner_return_ties_matches_too(panel_and_dict):
     assert per_period_winner(panel, return_ties=True) == per_period_winner(data, return_ties=True)
 
 
+def test_per_period_winner_return_ties_type_guard_matches_r():
+    """R/fragility.R:166-169: return_ties must be a single logical. A non-boolean (string/int/float)
+    previously ran via Python truthiness; now refuses "...must be a single TRUE/FALSE; got <x>." with
+    _r_echo mirroring R's format(). bool/np.bool_ run; a length-1 container [True] refuses (R coerces
+    c(TRUE) -- documented idiom). The guard is placed after _validate_losses, matching R's order."""
+    L = {"a": np.array([1.0, 2, 3, 4]), "b": np.array([2.0, 1, 1, 1])}
+    for bad, echo in [("yes", "yes"), (1, "1"), (1.5, "1.5")]:
+        with pytest.raises(ValueError,
+                           match=rf"return_ties must be a single TRUE/FALSE; got {echo}\.$"):
+            per_period_winner(L, return_ties=bad)
+    with pytest.raises(ValueError, match=r"single TRUE/FALSE"):
+        per_period_winner(L, return_ties=[True])   # length-1 container refused
+    # genuine booleans still run (bool + numpy bool)
+    assert per_period_winner(L, return_ties=False) == "b"
+    assert per_period_winner(L, return_ties=True) == ("b", ["b"])
+    assert per_period_winner(L, return_ties=np.bool_(True)) == ("b", ["b"])
+
+
 def test_condorcet_winner_accepts_losspanel(panel_and_dict):
     panel, data = panel_and_dict
     assert condorcet_winner(panel) == condorcet_winner(data)
@@ -109,4 +127,60 @@ def test_mcs_raw_matrix_engine_unaffected_by_this_fix():
     rng = np.random.default_rng(12)
     M = rng.normal(1.0, 0.2, (18, 3))
     surv, p = mcs(M)   # must still work on a raw matrix, unchanged
+    assert len(surv) >= 1
+
+
+def test_mcs_f7_refuses_named_containers_but_not_a_dataframe():
+    """F-7 (parity, 2026-12-01): mcs() refuses a named container -- a dict or a LossPanel -- with a
+    worded pointer to model_confidence_set() (R/mcs.R:109-115), instead of letting np.asarray(dict)
+    raw-crash. REGRESSION GUARD (6-agent review, planted-bug lens): the guard must detect by exact TYPE,
+    NOT by duck-typing .losses/.labels -- pandas resolves df.losses/df.labels as column attribute-access,
+    so a numeric DataFrame whose columns happen to be named "losses"/"labels" must still RUN (R's
+    !is.data.frame exclusion runs it), not be false-refused."""
+    import pandas as pd
+    from selection_fragility import mcs
+    from selection_fragility.panel import LossPanel
+
+    rng = np.random.default_rng(0)
+    L = {"a": rng.normal(1.0, 0.2, 20), "b": rng.normal(1.1, 0.2, 20), "c": rng.normal(1.2, 0.2, 20)}
+    for obj in (L, LossPanel.from_losses(L)):
+        with pytest.raises(ValueError, match=r"model_confidence_set\(\)"):
+            mcs(obj, B=50)
+    # The false-positive this guards against: a DataFrame with columns literally named losses/labels.
+    df = pd.DataFrame({"losses": rng.normal(1.0, 0.2, 20), "labels": rng.normal(1.1, 0.2, 20)})
+    surv, p = mcs(df, B=50)   # must RUN (coerces like R's as.matrix), not raise
+    assert len(surv) >= 1
+
+
+def test_mcs_refuses_dataframe_with_nonnumeric_column():
+    """R/mcs.R:105-111: a DataFrame with any non-numeric column (string/logical/factor -- R's is.numeric
+    is FALSE for all three) refuses with the worded 'data.frame column(s) <names> are not numeric;
+    mcs() needs a numeric matrix.' BEFORE the matrix coercion, instead of a raw 'could not convert string
+    to float'. Multiple bad columns join with ', '; a fully-numeric (incl. int) DataFrame still runs."""
+    import pandas as pd
+    from selection_fragility import mcs
+
+    rng = np.random.default_rng(0)
+    good = rng.normal(1.0, 0.2, 12)
+    msg = r"are not numeric; mcs\(\) needs a numeric matrix\."
+    with pytest.raises(ValueError, match=r"column\(s\) b " + msg):
+        mcs(pd.DataFrame({"a": good, "b": list("xyzwvutsrqpo")}))
+    with pytest.raises(ValueError, match=r"column\(s\) b " + msg):  # logical is non-numeric in R
+        mcs(pd.DataFrame({"a": good, "b": [True, False] * 6}))
+    with pytest.raises(ValueError, match=r"column\(s\) b, d " + msg):  # two bad, joined ", "
+        mcs(pd.DataFrame({"a": good, "b": list("xyzwvutsrqpo"),
+                          "d": pd.Categorical(list("pq") * 6)}))
+    # fully numeric (int + double) still runs
+    surv, p = mcs(pd.DataFrame({"a": np.arange(12), "b": np.linspace(1, 2, 12)}), B=50)
+    assert len(surv) >= 1
+    # a complex column is non-numeric in R (is.numeric(complex)=FALSE); must REFUSE, not silently drop
+    # the imaginary part and run.
+    cdf = pd.DataFrame({"a": rng.normal(1.0, 0.2, 12)})
+    cdf["b"] = rng.normal(1.1, 0.2, 12) + 1j * rng.normal(0, 0.2, 12)
+    with pytest.raises(ValueError, match=r"column\(s\) b " + msg):
+        mcs(cdf)
+    # DUPLICATE column names: a fully-numeric frame must RUN (R's vapply is positional/dup-safe); the
+    # check must iterate positionally, not via L[c] label-lookup (which returns a sub-DataFrame on dups).
+    dup = pd.DataFrame(rng.normal(1.0, 0.2, (20, 3)), columns=["a", "a", "c"])
+    surv, p = mcs(dup, B=50)
     assert len(surv) >= 1

@@ -179,7 +179,8 @@ class TestSelectionRegret:
         w = np.ones(5)
         real = selection_regret(L, w)
         import selection_fragility.resolution as resolution_mod
-        monkeypatch.setattr(resolution_mod, "pooled_winner", lambda Ld, wd: "other")
+        # Since 3b (parity/PARITY.md 8.7.4) the fold loop calls the core, not the validating wrapper.
+        monkeypatch.setattr(resolution_mod, "_pooled_winner_core", lambda Ld, wd: "other")
         forced_wrong = selection_regret(L, w)
         assert forced_wrong != pytest.approx(real), (
             "selection_regret's fold-champion pick does not actually route through pooled_winner() "
@@ -298,15 +299,20 @@ def test_denormal_weights_rejected_with_clear_error_not_silent_nan():
     breakdown_number on the OVERFLOW side; this was the same class of bug, unfixed on the
     UNDERFLOW side). Fixed with a lower-bound guard symmetric to the existing upper-bound
     (_MAX_ABS_LOSS) check -- rejecting, not silently renormalizing, matching that check's own
-    precedent. A weight vector this small is never a real observation-count/frequency weight."""
+    precedent. A weight vector this small is never a real observation-count/frequency weight.
+    Since E21 (parity/PARITY.md section 8.4) the guard refuses only when the LARGEST weight is below
+    1e-100, so this all-1e-200 vector is still refused; tiny tails under a normal largest weight are not."""
     from selection_fragility import minimum_detectable_edge, significance_boundary, mcb_bound
 
     T = 10
     L = {"a": np.full(T, 1.0), "b": np.full(T, 100.0)}
     w_tiny = np.full(T, 1e-200)  # individually finite/non-negative/non-zero
+    # Since 3b (H2, parity/PARITY.md 8.7.2) every weight-derived quantity uses u = w * 2^(1-e): no refusal,
+    # no NaN, exactly the answer for w * 2^k, and the unit-weight answer within 1e-12.
     for fn in (minimum_detectable_edge, significance_boundary, mcb_bound):
-        with pytest.raises(ValueError, match=r"(?i)underflow|magnitude"):
-            fn(L, w_tiny)
+        got = fn(L, w_tiny)
+        assert np.isfinite(got) and got == fn(L, w_tiny * 2.0 ** 600), fn.__name__
+        assert got == pytest.approx(fn(L, np.ones(T)), rel=1e-12), fn.__name__
 
 
 def test_ordinary_weight_scales_still_work_after_the_underflow_guard():
@@ -344,7 +350,15 @@ def test_denormal_weights_do_not_silently_flip_resolved_verdict():
     L = {"a": np.full(T, 1.0), "b": np.full(T, 100.0)}
     w = np.full(T, 1e-200)
     panel = LossPanel.from_losses(L, weights=w)   # accepted -- panel.py has no reason to reject this
+    # Since 3b (H2) the weights are scaled to [1, 2): resolved, never NaN, matching the unit weighting
+    # (here exactly, since every loss is a constant).
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        with pytest.raises(ValueError, match=r"(?i)underflow|magnitude"):
-            resolution_report(panel.losses, panel.weights)
+        # ADDED 2026-12-01 (R/Python parity): this T=10/K=2 panel (T/K=5 < 10) now legitimately
+        # triggers the small-T/ratio caveat that R already emitted. It is unrelated to the NaN-flip
+        # this test guards, so allow it while still turning any OTHER unexpected warning into an error.
+        warnings.filterwarnings("ignore", message=r".*small-sample regime.*")
+        out = resolution_report(panel.losses, panel.weights)
+    unit = resolution_report(L, np.ones(T))
+    assert out["resolved"] is True and out["resolved"] == unit["resolved"]
+    assert out["observed_edge"] == unit["observed_edge"] and out["mde"] == unit["mde"]

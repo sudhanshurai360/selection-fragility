@@ -1,0 +1,3 @@
+# The parity folder must be byte-identical across the Python and R repositories (checked by
+# parity/MANIFEST.md5), so git must never convert its line endings.
+parity/** -text

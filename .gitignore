@@ -1,7 +1,20 @@
 dist/
-build/
+/build/
 *.egg-info/
 
 # Python bytecode
 __pycache__/
 *.pyc
+
+# parity: large release-tier fixtures are regenerated locally
+parity/fixtures/large/
+
+# parity: intermediate files of a fixture rebuild (PARITY.md section 6)
+.parity_work/
+
+# realdata: run outputs are regenerable, not committed
+realdata/results/
+
+# coverage + mutation-testing scratch (pre-release validation; regenerable)
+.coverage
+.mutmut-cache
