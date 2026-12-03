@@ -3,10 +3,11 @@
 All notable changes to `selection-fragility` are recorded here. Versions follow
 [semantic versioning](https://semver.org/).
 
-## [2.0.0] — unreleased
+## [2.0.0] — 2026-12-03
 
-<!-- Release date and the Zenodo version DOI are added here (and in CITATION.cff) only once the
-     GitHub release is published and the deposit is confirmed live — never guessed in advance. -->
+Released 2026-12-03. [GitHub release](https://github.com/sudhanshurai360/selection-fragility/releases/tag/v2.0.0)
+· Zenodo (this version): [10.5281/zenodo.24769164](https://doi.org/10.5281/zenodo.24769164)
+· concept DOI (always the latest version): [10.5281/zenodo.22652326](https://doi.org/10.5281/zenodo.22652326)
 
 ### What changes for you
 
