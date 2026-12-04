@@ -19,7 +19,7 @@ authors:
     affiliation: "Independent Researcher"
     email: me@sudhanshurai.org
 date-released: "2026-12-04"
-version: 2.0.1
+version: 2.0.2
 license: MIT
 repository-code: "https://github.com/sudhanshurai360/selection-fragility"
 keywords:
@@ -37,8 +37,8 @@ keywords:
 # resolves to whichever version is latest) is given in the description below.
 identifiers:
   - type: doi
-    value: 10.5281/zenodo.24812401
-    description: "The version-specific DOI for v2.0.1, minted by Zenodo on the GitHub release (2026-12-04). v2.0.0 was 10.5281/zenodo.24769164; v1.0.4 was 10.5281/zenodo.23322466; v1.0.3 was 10.5281/zenodo.22699905; v1.0.0 was 10.5281/zenodo.22652327. The concept DOI (always resolves to the latest version) is 10.5281/zenodo.22652326."
+    value: 10.5281/zenodo.24839180
+    description: "The version-specific DOI for v2.0.2, minted by Zenodo on the GitHub release (2026-12-04). v2.0.1 was 10.5281/zenodo.24812401; v2.0.0 was 10.5281/zenodo.24769164; v1.0.4 was 10.5281/zenodo.23322466; v1.0.3 was 10.5281/zenodo.22699905; v1.0.0 was 10.5281/zenodo.22652327. The concept DOI (always resolves to the latest version) is 10.5281/zenodo.22652326."
 
 # The accompanying paper is still unpublished (in journal review); no preferred-citation block
 # for it yet -- adding a title/author/year block here would make GitHub's own "Cite this

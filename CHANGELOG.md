@@ -6,7 +6,7 @@ All notable changes to `selection-fragility` are recorded here. Versions follow
 ## [2.0.2] — 2026-12-04
 
 Released 2026-12-04. [GitHub release](https://github.com/sudhanshurai360/selection-fragility/releases/tag/v2.0.2)
-· Zenodo (this version): _minted on release_
+· Zenodo (this version): [10.5281/zenodo.24839180](https://doi.org/10.5281/zenodo.24839180)
 · concept DOI (always the latest version): [10.5281/zenodo.22652326](https://doi.org/10.5281/zenodo.22652326)
 
 A documentation-only release. **No change to any result, API, or behaviour** — the code, numbers,
