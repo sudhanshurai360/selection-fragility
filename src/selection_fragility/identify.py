@@ -21,7 +21,10 @@ import warnings
 
 import numpy as np
 import pandas as pd
-from arch.bootstrap import MCS as _ArchMCS
+try:
+    from arch.bootstrap import MCS as _ArchMCS
+except ImportError:  # vendored fallback where `arch` can't be installed (e.g. Pyodide/WebAssembly)
+    from ._vendor.arch.bootstrap import MCS as _ArchMCS
 
 from .fragility import (_unwrap_panel, _check_loss_magnitude, _r_echo,
                         _require_whole, _I32_MAX)

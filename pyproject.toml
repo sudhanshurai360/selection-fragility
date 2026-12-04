@@ -8,7 +8,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "selection-fragility"
-version = "2.0.0"
+version = "2.0.1"
 description = "Decision breakdown point (k*) and ranking-fragility diagnostics for forecast model selection"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -77,6 +77,12 @@ Repository = "https://github.com/sudhanshurai360/selection-fragility"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+# The vendored `arch` subset (used only as a fallback where `arch` can't be installed,
+# e.g. Pyodide/WASM) redistributes third-party code, so its license MUST ship with it.
+"selection_fragility._vendor" = ["README.md"]
+"selection_fragility._vendor.arch" = ["LICENSE.md"]
 
 # NOTE (name, RESOLVED 2026-07-26): `kstar` is TAKEN on PyPI — Naegle Lab's "KSTAR: Kinase-Substrate Transfer to
 # Activity Relationships" (v1.2.0), itself a Python package whose wheel owns the top-level `kstar/` import directory.

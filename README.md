@@ -508,4 +508,9 @@ support channel.
 
 ## License
 
-See `LICENSE`.
+See `LICENSE` (MIT).
+
+This package bundles a minimal subset of [`arch`](https://github.com/bashtage/arch)
+(Copyright © 2017 Kevin Sheppard) under `selection_fragility/_vendor/arch/`, used only as
+a fallback where `arch` cannot be installed (e.g. Pyodide/WebAssembly). It is distributed
+under the NCSA Open Source License; see `selection_fragility/_vendor/arch/LICENSE.md`.

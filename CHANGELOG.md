@@ -3,6 +3,32 @@
 All notable changes to `selection-fragility` are recorded here. Versions follow
 [semantic versioning](https://semver.org/).
 
+## [2.0.1] — 2026-12-03
+
+A packaging-only release. **No change to any result, API, or behaviour** for a normal
+`pip install selection-fragility` — the numbers, functions and outputs are identical to 2.0.0.
+
+### What changes for you
+
+- **The package now also runs in pure-Python environments where `arch` cannot be installed**
+  — notably in the browser via [Pyodide](https://pyodide.org) / WebAssembly, where `arch`
+  can't be built (it needs compiled extensions plus `statsmodels`, `Cython` and `numba`).
+  A normal install still depends on `arch` and uses it directly; only when `arch` cannot be
+  imported does the package fall back to a bundled copy of the one piece it uses, the
+  `arch.bootstrap.MCS` Model Confidence Set. The fallback produces the same results as `arch`.
+
+### Under the hood
+
+- Vendored a minimal subset of `arch` (v8.0.0 — the `MCS` implementation and its
+  transitive `arch` dependencies) into `selection_fragility/_vendor/arch/`. The only
+  edits to the upstream files are import-path rewrites (`arch.*` →
+  `selection_fragility._vendor.arch.*`) plus removal of re-exports and constants not used
+  by the `MCS` subset; no numerical logic is changed, and Model Confidence Set results are
+  bit-identical to upstream `arch` (verified across 220 panels). `arch`'s NCSA license
+  ships alongside it. See `selection_fragility/_vendor/README.md`.
+- `identify.py` now imports `MCS` through a `try: from arch.bootstrap … except ImportError:
+  from ._vendor.arch.bootstrap …` guard.
+
 ## [2.0.0] — 2026-12-03
 
 Released 2026-12-03. [GitHub release](https://github.com/sudhanshurai360/selection-fragility/releases/tag/v2.0.0)
