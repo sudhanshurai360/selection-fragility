@@ -9,10 +9,16 @@ byte-identical to the current R source (Rscript devtools::load_all) at review ti
 R reference: exchangeable_benchmark + identified()/mcs_size() in selectionfragility-dev/R/{fragility,identify}.R;
 winner_stability/pivot_agreement/compare 32-bit ceilings mirror R's `as.integer()` overflow to NA.
 """
+import signal
 import warnings
 
 import numpy as np
 import pytest
+
+# The two "refused_not_hung" tests below use a SIGALRM alarm as a watchdog (fail if the call
+# hangs instead of refusing). SIGALRM is POSIX-only, so those tests skip on Windows; the refusal
+# they verify is platform-independent and is exercised on Linux and macOS in CI.
+_HAS_SIGALRM = hasattr(signal, "SIGALRM")
 
 from selection_fragility import (
     LossPanel,
@@ -55,8 +61,8 @@ def test_mcs_valid_tb_still_runs():
     (dict(K=2, T=60_000_000), "120,000,000"),
     (dict(K=2, T=2**31 - 1), "4,294,967,294"),   # the former K/T>=int32 hang: now refused, not hung
 ])
+@pytest.mark.skipif(not _HAS_SIGALRM, reason="SIGALRM watchdog is POSIX-only; refusal is covered on Linux/macOS")
 def test_exchangeable_kt_cost_ceiling_refused_not_hung(kw, prod):
-    import signal
     signal.signal(signal.SIGALRM, lambda s, f: (_ for _ in ()).throw(TimeoutError()))
     signal.alarm(6)
     try:
@@ -180,8 +186,8 @@ def test_exchangeable_ceiling_rejects_1000004_with_ceiling_wording():
 @pytest.mark.parametrize("builder, hangs_without_guard", [
     (lambda: np.array(2**31), True),    # 0-d array: scalar-like; must refuse, not hang
 ])
+@pytest.mark.skipif(not _HAS_SIGALRM, reason="SIGALRM watchdog is POSIX-only; refusal is covered on Linux/macOS")
 def test_exchangeable_zero_d_numpy_array_refused_not_hung(builder, hangs_without_guard):
-    import signal
     signal.signal(signal.SIGALRM, lambda s, f: (_ for _ in ()).throw(TimeoutError()))
     signal.alarm(5)
     try:
