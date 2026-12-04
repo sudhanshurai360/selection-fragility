@@ -24,12 +24,12 @@ A packaging-only release. **No change to any result, API, or behaviour** for a n
 ### Under the hood
 
 - Vendored a minimal subset of `arch` (v8.0.0 — the `MCS` implementation and its
-  transitive `arch` dependencies) into `selection_fragility/_vendor/arch/`. The only
+  transitive `arch` dependencies) into `src/selection_fragility/_vendor/arch/`. The only
   edits to the upstream files are import-path rewrites (`arch.*` →
   `selection_fragility._vendor.arch.*`) plus removal of re-exports and constants not used
   by the `MCS` subset; no numerical logic is changed, and Model Confidence Set results are
   bit-identical to upstream `arch` (verified across 220 panels). `arch`'s NCSA license
-  ships alongside it. See `selection_fragility/_vendor/README.md`.
+  ships alongside it. See `src/selection_fragility/_vendor/README.md`.
 - `identify.py` now imports `MCS` through a `try: from arch.bootstrap … except ImportError:
   from ._vendor.arch.bootstrap …` guard.
 

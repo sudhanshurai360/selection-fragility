@@ -32,6 +32,25 @@ on:
     - cron: "0 6 * * 1"   # weekly full run, including the slow parity cases
 
 jobs:
+  # parity/ is dev-only; the curated public repository does not ship it. This job checks it out
+  # and reports whether parity/ is present, so the parity jobs below can be skipped (green, not
+  # failed) on the public repo. A job-level `if: hashFiles(...)` cannot be used for this because
+  # job `if` is evaluated before checkout, when the workspace is empty.
+  detect-parity:
+    runs-on: ubuntu-latest
+    outputs:
+      present: ${{ steps.check.outputs.present }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: check
+        shell: bash
+        run: |
+          if [ -f parity/tools/requirements-parity.txt ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+
   install-and-test:
     strategy:
       fail-fast: false
@@ -56,6 +75,9 @@ jobs:
   # pinned and SF_PARITY_STRICT=1. Required on arm64 macOS (the build architecture); advisory on
   # x86_64 until exact summation (PARITY.md B1/B5) removes last-bit differences between machines.
   parity-pinned:
+    # Skipped on the curated public repo, which does not ship parity/ (see detect-parity).
+    needs: detect-parity
+    if: ${{ needs.detect-parity.outputs.present == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -81,6 +103,9 @@ jobs:
   # repository before the other, and a branch is compared with the other repository's default
   # branch, so on push and pull requests this check is advisory; the weekly and manual runs enforce it.
   parity-folder-matches-r-repo:
+    # Skipped on the curated public repo, which does not ship parity/ (see detect-parity).
+    needs: detect-parity
+    if: ${{ needs.detect-parity.outputs.present == 'true' }}
     runs-on: ubuntu-latest
     continue-on-error: ${{ github.event_name != 'schedule' && github.event_name != 'workflow_dispatch' }}
     steps:
