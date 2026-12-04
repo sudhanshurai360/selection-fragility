@@ -3,7 +3,11 @@
 All notable changes to `selection-fragility` are recorded here. Versions follow
 [semantic versioning](https://semver.org/).
 
-## [2.0.1] — 2026-12-03
+## [2.0.1] — 2026-12-04
+
+Released 2026-12-04. [GitHub release](https://github.com/sudhanshurai360/selection-fragility/releases/tag/v2.0.1)
+· Zenodo (this version): [10.5281/zenodo.24812401](https://doi.org/10.5281/zenodo.24812401)
+· concept DOI (always the latest version): [10.5281/zenodo.22652326](https://doi.org/10.5281/zenodo.22652326)
 
 A packaging-only release. **No change to any result, API, or behaviour** for a normal
 `pip install selection-fragility` — the numbers, functions and outputs are identical to 2.0.0.
