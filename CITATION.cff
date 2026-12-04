@@ -18,28 +18,6 @@ authors:
     orcid: "https://orcid.org/0009-0001-2447-0336"
     affiliation: "Independent Researcher"
     email: me@sudhanshurai.org
-# CONFIRMED REGRESSION (personal full-file review, 2026-08-17): this file previously asserted
-# `date-released: "2026-07-26"` for version 1.0.0, directly contradicted by this same repo's own
-# CHANGELOG.md header ("## [1.0.0] -- unreleased") -- the release genuinely has not happened (bugs
-# were still being found and fixed the day this comment was written). Same premature-fact risk the
-# DOI comment below already correctly avoids; omit until the actual release date is known, add it
-# then rather than guess or backdate.
-# ADDED 2026-09-08: v1.0.0 released -- GitHub release published, Zenodo deposit confirmed live at
-# the DOI below (fetched directly, not assumed from the GitHub-Zenodo widget).
-# UPDATED 2026-09-10: v1.0.3 released the same way -- real bug fixes across seven stress-review
-# rounds since v1.0.0 (see CHANGELOG.md for the complete, dated account of every fix), GitHub
-# release published, new Zenodo version DOI confirmed live below. This file now describes that
-# release, not v1.0.0 -- the same discipline as the 2026-09-08 update: only updated once the real
-# event happened, never guessed or bumped in advance.
-# UPDATED 2026-10-12: v1.0.4 released (GitHub release published, Zenodo minted the version DOI). The three
-# fields below were read directly from the live record (zenodo.org/doi/10.5281/zenodo.23322466), not guessed.
-# UPDATED 2026-12-03: v2.0.0 released — the GitHub release was published and Zenodo minted the version DOI
-# 10.5281/zenodo.24769164, read directly from the live record (zenodo.org/records/24769164), not guessed. The
-# three fields below and the identifiers DOI now describe v2.0.0, by the same discipline as every update above:
-# changed only once the real event happened. v1.0.4 was 10.5281/zenodo.23322466.
-# UPDATED 2026-12-04: v2.0.1 released — the GitHub release was published and Zenodo minted the version DOI
-# 10.5281/zenodo.24812401, read directly from the live record (zenodo.org/records/24812401), not guessed. The
-# three fields below and the identifiers DOI now describe v2.0.1, same discipline. v2.0.0 was 10.5281/zenodo.24769164.
 date-released: "2026-12-04"
 version: 2.0.1
 license: MIT
@@ -55,14 +33,8 @@ keywords:
   - official statistics
   - reproducibility
 
-# UPDATED 2026-09-10: the version DOI below was read directly from the live Zenodo record
-# (zenodo.org/records/22699905) for the v1.0.3 release, not copied from the GitHub-Zenodo
-# integration widget or assumed. v1.0.0's own version DOI (10.5281/zenodo.22652327) remains
-# separately resolvable and is recorded in CHANGELOG.md's [1.0.0] entry -- this field always
-# describes the CURRENT release's version-specific DOI, not a history of all of them. A second
-# version now exists, so Zenodo should also expose a "concept DOI" (the one that always resolves
-# to whichever version is latest) -- not yet independently confirmed here; check the live Zenodo
-# record if you need the concept DOI specifically rather than this version-pinned one.
+# This field carries the current release's version-specific DOI; the concept DOI (which always
+# resolves to whichever version is latest) is given in the description below.
 identifiers:
   - type: doi
     value: 10.5281/zenodo.24812401

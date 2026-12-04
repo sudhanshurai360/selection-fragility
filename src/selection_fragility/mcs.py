@@ -14,30 +14,24 @@ Hinkley 1997).
 Caveats
 --------
 LIMITED POWER AT SMALL EDGES. Under the DEFAULT studentized elimination rule the equal-predictive-ability test
-has low power against small accuracy edges: on the accompanying study's 12 curated shock-prone macro series
+has low power against small accuracy edges: on 12 curated shock-prone macro series
 (25-36 evaluation periods each, median 33) detection rose from roughly 0.2 at a 2% edge to about 0.65 at 10%
 and ~0.78-0.79 at 30-50%, with a false-discovery rate on genuinely null panels of about 1%. Part of the
 small-edge shortfall is arithmetic rather than resolution: an edge handed to a model already well behind does
 not make it best; the rest is shock-year variance, not panel length. SINGLE SOURCE OF RECORD: the exact
-detection-rate and FDR figures live in EVALUATION_CARD.md's Limitations table (reconciled 2026-12-01 to end a
-drift where this docstring restated slightly different numbers than the card/README); cite that table, not these
+detection-rate and FDR figures live in EVALUATION_CARD.md's Limitations table; cite that table, not these
 rounded figures.
-
-THESE FIGURES REPLACE an earlier docstring reporting 0.00 at every edge up to 10%, which came from a superseded
-design that re-centred all models to an equal pooled mean and made one high-variance benchmark uneliminable.
-That docstring also quoted raw-rule detection rates of 19%/35%/45%; no producer in this project computes them
-and they must not be relied on.
 
 At small T the MCS will frequently return |MCS| > 1, so a large tied set can reflect LOW POWER as much as a
 genuine tie. Do NOT read |MCS| > 1 as a well-powered "these models are equivalent" -- read it as "cannot be
 distinguished at this sample size", and report an MCS block-length sweep rather than a single number.
 
 - The elimination step defaults to Hansen-Lunde-Nason's published e_max statistic (studentized deviation from
-  the survivor-set average), not the raw-mean simplification used before 2026-07-27. Switching between the two
-  rules changes NOTHING on the accompanying study's 12 curated series -- both give identical tied sets on every
-  series -- so the simplification was never load-bearing there, but pass `elimination="raw"` to recover the old
-  rule if you need it. Either way, cardinality is cross-checked against an independent MCS implementation
-  (`arch`): the identified/non-identified verdict agrees on all 12 series in the accompanying study; exact
+  the survivor-set average), not the raw-mean simplification. Switching between the two
+  rules changes NOTHING on the 12 curated series -- both give identical tied sets on every
+  series -- so the simplification is never load-bearing there, but pass `elimination="raw"` to recover the
+  raw-mean rule if you need it. Either way, cardinality is cross-checked against an independent MCS implementation
+  (`arch`): the identified/non-identified verdict agrees on all 12 series; exact
   tied-set cardinality agrees on 10 of 12 (the two disagreements each differ by exactly one model and remain
   non-identified under either implementation). Cross-check against an independent MCS implementation for your
   own headline claims too."""
@@ -51,17 +45,17 @@ from .fragility import _unwrap_panel, _check_loss_magnitude, _r_echo, _require_w
 # rather than evidence of a deterministic gap. See the se<=0 branch below.
 MIN_T_FOR_ZERO_SE = 8
 # Relative floor below which a bootstrap standard error is arithmetic noise rather than a measurement.
-# See the long note at its use site. Mirrored in the pipeline copy, code/pipeline/mcs_test.py.
+# See the long note at its use site.
 _SE_REL_FLOOR = 1e-12
-# Elimination rule: "studentized" is Hansen-Lunde-Nason's published e_max; "raw" is the pre-2026-07-27
+# Elimination rule: "studentized" is Hansen-Lunde-Nason's published e_max; "raw" is the legacy
 # simplification. Module-level so it is visible and overridable without threading a new kwarg everywhere.
 ELIMINATION = "studentized"
-# Magnitude cap: mcs() refuses |loss| > 1e100 through fragility._check_loss_magnitude (E21, parity/PARITY.md
-# section 8.4). Without it, squaring a ~1e200 deviation inside the bootstrap se overflows to inf, t_obs becomes 0,
-# and the survivor set depended on column order (confirmed by reproduction before the cap existed).
-# Bootstrap resample count ceiling. mcs()'s cost scales with T*B; nothing previously bounded B, so a
+# Magnitude cap: mcs() refuses |loss| > 1e100 through fragility._check_loss_magnitude. Without it, squaring a
+# ~1e200 deviation inside the bootstrap se overflows to inf, t_obs becomes 0, and the survivor set depends on
+# column order.
+# Bootstrap resample count ceiling. mcs()'s cost scales with T*B; without a ceiling, a
 # small, innocuous-looking config value (B=1_000_000) could run unbounded for tens of seconds or more
-# even on a small panel -- found in round-5's adversarial security review. 100,000 is 50x the
+# even on a small panel. 100,000 is 50x the
 # documented default (2000) and comfortably above any legitimate precision need (Monte-Carlo p-value
 # resolution beyond B=100,000 is far finer than the alpha thresholds this package operates at), while
 # still rejecting the clearly-pathological end of the range.
@@ -104,22 +98,22 @@ def mcs(L, alpha=0.10, B=2000, block=3, seed=0, elimination=None):
       that is exactly zero is a genuine tie and is uninformative (skipped).
     - If T <= block the bootstrap has no resampling variability; the block is shrunk with a warning so the test
       retains power.
-    - BLOCK LENGTH'S EFFECT ON SIZE UNDER REAL SERIAL DEPENDENCE IS NOT WELL-CHARACTERIZED BY THIS PACKAGE. A round-6
-      review (2026-08-27) simulated K=5, T=30, alpha=0.10, a genuine true-best model, and AR(1) loss-differential
-      dependence (rho=0.7, realistic, not extreme): P(true best wrongly excluded) was 11.4% at block=3 (already
+    - BLOCK LENGTH'S EFFECT ON SIZE UNDER REAL SERIAL DEPENDENCE IS NOT WELL-CHARACTERIZED BY THIS PACKAGE. A
+      simulation with K=5, T=30, alpha=0.10, a genuine true-best model, and AR(1) loss-differential
+      dependence (rho=0.7, realistic, not extreme) found P(true best wrongly excluded) was 11.4% at block=3 (already
       above the nominal 10%) and 16.4% at block=12 -- a LARGER block made size WORSE, not better, contradicting the
-      "bump the block for more-persistent data" advice this docstring used to give. Independently re-verified with a
+      "bump the block for more-persistent data" advice. Confirmed with a
       different DGP (varying the true edge from 0 to 0.1): block=12 was worse than block=3 in every configuration
       tested. Do NOT assume a bigger block improves coverage on dependent data -- validate block-length choice
-      against your own data via simulation (the same discipline EVALUATION_CARD.md's power table already follows),
+      against your own data via simulation (as EVALUATION_CARD.md's power table does),
       and report an MCS block-length sweep rather than a single number regardless of which block you pick.
     - FIRST-STEP (ELIMINATION) SIZE IS OVERSIZED AT SMALL T. On EXACTLY-NULL panels the first elimination
       step's empirical rejection rate exceeds its nominal alpha: measured ~0.265 (i.i.d. losses) and ~0.367
-      (AR(1), rho=0.25) at K=6, T=30, alpha=0.10 -- about 2.6x oversized -- and ~0.179 / ~0.307 at K=4, T=35
-      (accompanying paper, Section 4.2). Since |MCS| is non-increasing in alpha, correcting the oversizing can
+      (AR(1), rho=0.25) at K=6, T=30, alpha=0.10 -- about 2.6x oversized -- and ~0.179 / ~0.307 at K=4, T=35.
+      Since |MCS| is non-increasing in alpha, correcting the oversizing can
       only ENLARGE the surviving set, so a non-identification count read off this test is a LOWER BOUND, and a
       singleton on a small panel is weaker evidence of point identification than its p-value suggests.
-    - `elimination`: "studentized" (default, HLN's e_max) or "raw" (the pre-2026-07-27 simplification). Pass
+    - `elimination`: "studentized" (default, HLN's e_max) or "raw" (the legacy simplification). Pass
       `elimination=None` (the default) to read the module-level `ELIMINATION` flag AT CALL TIME rather than baking
       a value in as a Python default argument -- a plain default argument is evaluated once at function-definition
       time, so setting `selection_fragility.mcs.
@@ -129,16 +123,14 @@ ELIMINATION = "raw"` afterwards would silently have no effect.
         elimination = ELIMINATION
     if elimination not in ("studentized", "raw"):
         raise ValueError(f"elimination must be 'studentized' or 'raw'; got {elimination!r}")
-    # PARITY (2026-11-25, 10-agent review L2/L3/L5): coerce B/block/seed up front exactly as R's mcs
-    # does (R/mcs.R:87-99 suppressWarnings(as.integer(.)) + a worded length/NA/range check), BEFORE
-    # `default_rng(seed)` consumes seed. mcs was the one public function never brought to the _r_whole
-    # standard the other count args use, so a whole-float/numpy-int B/block/seed raw-crashed where R
-    # coerces-and-runs, and B>=2^31 gave the B-ceiling message instead of R's "single positive integer".
-    # A whole value out of R's 32-bit range is R's as.integer->NA, worded here the same way. A non-whole
-    # B/block/seed (fractional scalar / string / vector) now refuses: E19 whole-number contract, now
-    # closed bilingually (R refuses the same non-whole input with the whole-number message). The
-    # surviving 32-bit range checks keep R's "single ... integer" wording; the B<1 and B>ceiling checks
-    # below run on the coerced int.
+    # Coerce B/block/seed up front exactly as R's mcs does (suppressWarnings(as.integer(.)) + a worded
+    # length/NA/range check), BEFORE `default_rng(seed)` consumes seed, matching the _r_whole standard the
+    # other count args use: a whole-float/numpy-int B/block/seed coerces and runs as R does, and B>=2^31
+    # gives R's "single positive integer" message. A whole value out of R's 32-bit range is R's
+    # as.integer->NA, worded here the same way. A non-whole B/block/seed (fractional scalar / string /
+    # vector) refuses, closed bilingually (R refuses the same non-whole input with the whole-number
+    # message). The 32-bit range checks keep R's "single ... integer" wording; the B<1 and B>ceiling
+    # checks below run on the coerced int.
     bi = _require_whole(B, "B", "mcs(): ")
     if not (-_I32_MAX <= bi <= _I32_MAX):
         raise ValueError(f"mcs(): B must be a single positive integer; got {_r_echo(B)}.")
@@ -151,7 +143,7 @@ ELIMINATION = "raw"` afterwards would silently have no effect.
     if not (0 <= si <= _I32_MAX):
         raise ValueError(f"mcs(): seed must be a single non-negative integer; got {_r_echo(seed)}.")
     seed = si
-    # R/mcs.R:105-111: a data.frame with any non-numeric column refuses with a worded message BEFORE the
+    # In R, a data.frame with any non-numeric column refuses with a worded message BEFORE the
     # matrix coercion, otherwise np.asarray(df, float) raw-crashes with "could not convert string to
     # float: 'x'". R's `vapply(L, is.numeric, logical(1))` maps is.numeric over columns POSITIONALLY
     # (as list elements), and is.numeric is FALSE for logical/character/factor AND complex. So we iterate
@@ -173,16 +165,16 @@ ELIMINATION = "raw"` afterwards would silently have no effect.
         if _bad:
             raise ValueError(f"mcs(): data.frame column(s) {', '.join(_bad)} are not numeric; "
                              f"mcs() needs a numeric matrix.")
-    # F-7 (2026-12-01): a named container -- a dict `{model: vector}` or a LossPanel -- belongs in
+    # A named container -- a dict `{model: vector}` or a LossPanel -- belongs in
     # model_confidence_set() (which returns surviving model NAMES), not in mcs(), which takes a plain
-    # T x K matrix and returns column indices. R refuses it with a worded pointer (R/mcs.R:109-115,
-    # is.list(L) && !is.data.frame(L)); without this guard np.asarray(dict, float) raw-crashes with a
+    # T x K matrix and returns column indices. R refuses it with a worded pointer (is.list(L) &&
+    # !is.data.frame(L)); without this guard np.asarray(dict, float) raw-crashes with a
     # numpy TypeError. Caught here before the matrix coercion, matching R's order (after the B/block/seed
     # coercion, before as.matrix). Detected by exact TYPE (dict or LossPanel), NOT by duck-typing on
     # .losses/.labels: pandas resolves df.losses/df.labels as COLUMN attribute-access, so a DataFrame with
     # columns named "losses"/"labels" would be a false-positive refusal -- R's !is.data.frame exclusion runs
     # such a numeric DataFrame, so the twin must too (a numeric DataFrame still coerces-and-runs via
-    # np.asarray below, exactly as R's as.matrix(data.frame) does). (6-agent review, planted-bug lens.)
+    # np.asarray below, exactly as R's as.matrix(data.frame) does).
     from .panel import LossPanel  # local import keeps mcs.py's module level numpy-only / arch-free
     if isinstance(L, (dict, LossPanel)):
         raise ValueError(
@@ -192,19 +184,17 @@ ELIMINATION = "raw"` afterwards would silently have no effect.
         )
     rng = np.random.default_rng(seed)
     L = np.asarray(L, float)
-    # ALPHA VALIDATION. FIXED 2026-09-02 (round-2 10-agent review, CONFIRMED SEVERE). `identify.py`'s
-    # `_validate_alpha` was added 2026-08-16 for exactly the practitioner slip below and wired into
-    # identify.py and resolution.py -- but never into mcs.py, the one module where `alpha` is actually
-    # consumed (`if p >= alpha` below). Verified on a T=20, K=4 panel: alpha=10 (meaning "10%") and
-    # alpha=nan both returned a POINT-IDENTIFIED singleton, because `p >= 10` and `p >= nan` are both
-    # always False so every model is eliminated; alpha=0.0 and alpha=-1 never eliminate anything.
-    # All four are silent, plausible-looking, and wrong. Checked inline rather than imported from
-    # identify.py on purpose: identify.py imports `arch`, and mcs.py is deliberately numpy-only.
-    # Shape/finite branch FIRST (parity, 2026-12-02), mirroring R/mcs.R:118-124: a non-scalar,
+    # ALPHA VALIDATION. `alpha` is consumed here (`if p >= alpha` below), so it is validated here.
+    # Without it: on a T=20, K=4 panel, alpha=10 (meaning "10%") and alpha=nan both return a
+    # POINT-IDENTIFIED singleton, because `p >= 10` and `p >= nan` are both always False so every model
+    # is eliminated; alpha=0.0 and alpha=-1 never eliminate anything. All four are silent,
+    # plausible-looking, and wrong. Checked inline rather than imported from identify.py on purpose:
+    # identify.py imports `arch`, and mcs.py is deliberately numpy-only.
+    # Shape/finite branch FIRST, mirroring R's mcs: a non-scalar,
     # non-numeric, or non-finite alpha refuses with "mcs(): alpha must be a single finite number
     # strictly between 0 and 1; got a <type> of length <n>." instead of a raw float()/comparison crash.
     # Requires a genuine scalar number (a Python list/array is not coerced; same rationale as
-    # identify._validate_alpha). Class is the Python type name (F-11 class-name idiom; R says "numeric").
+    # identify._validate_alpha). Class is the Python type name (R says "numeric").
     _na = np.size(alpha)
     try:
         _alpha_ok = (isinstance(alpha, (int, float, np.integer, np.floating))
@@ -233,18 +223,18 @@ ELIMINATION = "raw"` afterwards would silently have no effect.
     if B < 1:
         raise ValueError(f"mcs(): B must be a positive integer; got {B}.")
     T, K = L.shape
-    # TRANSPOSE GUARD. ADDED 2026-12-01 (pre-release API-footgun review, CONFIRMED): mcs() is the one
+    # TRANSPOSE GUARD. mcs() is the one
     # public entry point that takes a bare T x K array with no LossPanel in between, so it is the single
     # most natural place to pass data the wrong way round. The package's native shape is {model: array(T)};
     # a user who does `mcs(np.array(list(losses.values())))` gets a K x T (models-as-rows) array, i.e.
     # exactly transposed. With the common K < T that silently passes every check above (shape[1]=T>=2) and
     # mcs() computes an MCS over T "models" from K "periods" -- a fully-formed but meaningless survivor set,
-    # no error, no warning. Verified directly: a 5-model x 30-period array returned survivor indices up to
+    # no error, no warning. A 5-model x 30-period array returns survivor indices up to
     # 28. Every OTHER entry point already warns on K>T via panel._check_K_vs_T; mcs.py is deliberately
     # numpy-only (no panel import), so it carries its own inline K>T warning in the same spirit (worded for
     # the raw T x K array it takes, so a touch more specific than panel's). Warn-and-proceed, not an error,
     # exactly like _check_K_vs_T: a genuine K>T panel is a supported (if unusual) use. The R twin
-    # (R/mcs.R) carries the identical guard.
+    # carries the identical guard.
     if K > T:
         warnings.warn(
             f"mcs(): K={K} models but T={T} periods (K > T) -- this looks like it might be a transposed "
@@ -252,20 +242,20 @@ ELIMINATION = "raw"` afterwards would silently have no effect.
             f"to pass the data transposed?",
             UserWarning, stacklevel=2,
         )
-    # PARITY E16 (2026-11-25): refuse an absurd T*B up front, BEFORE any warning, with a worded message
-    # (naming B=) -- not run into a multi-GB allocation / hang (c00895: T=21500 x B=100000 ~ 17 GB; R
-    # hit its 16 GB vector limit, Python computed ~685s). The B<=100000 ceiling and this joint T*B
+    # Refuse an absurd T*B up front, BEFORE any warning, with a worded message
+    # (naming B=) -- not run into a multi-GB allocation / hang (e.g. T=21500 x B=100000 ~ 17 GB; R
+    # hits its 16 GB vector limit, Python computes ~685s). The B<=100000 ceiling and this joint T*B
     # ceiling bound the same cost (index = 8 bytes x T x B); 1e9 cells ~ 8 GB, well above every real and
-    # documented-slow use (the project's own T*B ~ 1e5; the blessed "supported but slow" max T=200000 x
-    # B=2000 = 4e8 still runs). R refuses identically (R/mcs.R), so this closes c00895 in both languages.
+    # documented-slow use (the package's own T*B ~ 1e5; the "supported but slow" max T=200000 x
+    # B=2000 = 4e8 still runs). R refuses identically, so this is closed in both languages.
     if int(T) * int(B) > 1_000_000_000:
         raise ValueError(
             f"mcs(): T={T} periods x B={B} bootstrap resamples = {float(T) * float(B):,.0f} exceeds the T*B "
             f"cost ceiling of 1,000,000,000 (the bootstrap index needs ~8 bytes per cell, so this would "
             f"allocate many GB). Reduce B= or T so their product is at most 1,000,000,000.")
-    # D2 LARGE-K WARNING (R/Python parity, added 2026-12-01): raw-array mcs() bypasses loss_panel()'s
+    # LARGE-K WARNING: raw-array mcs() bypasses loss_panel()'s
     # large-K warning, so warn here too (threshold 100 = R's .LARGE_K_WARN_THRESHOLD). Before the
-    # small-T warning to match R's order. Byte-identical to R's mcs.R text.
+    # small-T warning to match R's order. Byte-identical to R's mcs text.
     if K > 100:
         warnings.warn(
             f"mcs(): K={int(K)} models -- the native MCS engine's pairwise elimination is super-cubic in K "
@@ -273,9 +263,9 @@ ELIMINATION = "raw"` afterwards would silently have no effect.
             f"shortlist if you don't need the full set.",
             UserWarning, stacklevel=2,
         )
-    # SMALL-T/RATIO WARNING (R/Python parity, added 2026-12-01). R emitted this static caveat in both
-    # mcs() and identified()/mcs_size() (R/mcs.R's .SMALL_T_RATIO_WARN = 10); Python had it in neither
-    # -- a parity gap (the twin must emit the same warnings). Byte-identical to R's mcs.R wording, and
+    # SMALL-T/RATIO WARNING. R emits this static caveat in both
+    # mcs() and identified()/mcs_size() (.SMALL_T_RATIO_WARN = 10); the Python twin emits the same
+    # warning. Byte-identical to R's wording, and
     # placed here (after the T*B ceiling, before the large-T*B warning) to match R's warning ORDER.
     if T / K < 10:   # .SMALL_T_RATIO_WARN; ~18% false elimination at T=30/K=3, ~41% at T=12/K=4 under a true null
         warnings.warn(
@@ -289,20 +279,19 @@ ELIMINATION = "raw"` afterwards would silently have no effect.
             f"supported -- but interpret VERDICT accordingly.",
             UserWarning, stacklevel=2,
         )
-    # LARGE-T*B COST WARNING. ADDED 2026-09-10 (round-6 stress-review, security_resource_exhaustion
-    # lens, CONFIRMED HIGH): the B ceiling above notes "cost scales with T*B" but only ever bounded B
-    # -- T (period count) had no corresponding guard anywhere in the package, unlike K, which got
-    # exactly this treatment in round 4 (panel.py's _LARGE_K_WARN_THRESHOLD). Since mcs()/
+    # LARGE-T*B COST WARNING. The B ceiling above notes "cost scales with T*B" but only bounds B
+    # -- T (period count) has no corresponding hard guard, unlike K (panel.py's
+    # _LARGE_K_WARN_THRESHOLD). Since mcs()/
     # model_confidence_set() are public, top-level functions callable directly on a raw array with no
     # LossPanel gate in between, an ordinary-looking large-T input (e.g. a high-frequency eval frame)
-    # reaches this cost with zero warning. Measured directly on this package's own boot-index
+    # reaches this cost with zero warning. Measured on this package's own boot-index
     # construction (this loop, isolated): T=1000 -> 0.5s, T=10000 -> 5.2s, T=50000 -> 25.7s at the
     # default B=2000 -- roughly linear in T*B, and at T=200000 (B=2000, still the default) 136s
     # wall-clock and 3.2GB from this step alone. Warn (not a hard error, unlike B/loss-magnitude
     # above): a large-but-real T, like a large-but-real K, is a legitimate, supported use case, just a
     # slow and memory-heavy one -- keyed on T*B jointly since cost is driven by their product, not by
     # either alone, and set well above the package's own real usage (T~25-75 throughout this
-    # project's own pipeline, T*B~1e5) so it never fires there.
+    # package's own usage, T*B~1e5) so it never fires there.
     if T * B > 20_000_000:
         warnings.warn(
             f"mcs(): T={T} periods x B={B} bootstrap resamples = {T * B:,} -- boot-index construction "
@@ -362,18 +351,16 @@ ELIMINATION = "raw"` afterwards would silently have no effect.
             p_stop = p; break
         # ELIMINATION RULE -- see docstring. "studentized" is HLN's e_max: drop argmax of the model's mean-loss
         # deviation from the survivor-set average, studentized by the same bootstrap already drawn.
-        # AUDITED 2026-09-10 (structural post-publish sweep for the "raw champion-pick comparison,
-        # no relative floor" bug class already found 4 times elsewhere in this package, and a 5th
-        # time in pivot.py's _champ_opp_contributions by this same sweep). This argmax is NOT an
-        # instance of that class: (1) it is HLN's own published elimination rule (which model to
-        # drop next), not an internal "who is the champion" convenience pick this package invented;
-        # (2) `mcs()` takes no weight parameter at all -- the entire bug class requires a weight
-        # vector whose absolute SCALE can vary while its ratios stay fixed, and there is no such
-        # parameter here to rescale; (3) t_dot is already STUDENTIZED (divided by its own bootstrap
-        # SE), not a raw unnormalized mean, so it does not share pooled_winner's original failure
-        # mode. A tie in t_dot/dbar resolves by array index, which is sorted-name order (`models =
-        # sorted(L)` at the top of this function), matching the deterministic convention used
-        # elsewhere in this package.
+        # This argmax is NOT an instance of the "raw champion-pick comparison, no relative floor"
+        # bug class guarded against elsewhere in this package: (1) it is HLN's own published
+        # elimination rule (which model to drop next), not an internal "who is the champion"
+        # convenience pick this package invented; (2) `mcs()` takes no weight parameter at all -- that
+        # bug class requires a weight vector whose absolute SCALE can vary while its ratios stay fixed,
+        # and there is no such parameter here to rescale; (3) t_dot is already STUDENTIZED (divided by
+        # its own bootstrap SE), not a raw unnormalized mean, so it does not share pooled_winner's
+        # original failure mode. A tie in t_dot/dbar resolves by array index, which is sorted-name
+        # order (`models = sorted(L)` at the top of this function), matching the deterministic
+        # convention used elsewhere in this package.
         if elimination == "studentized":
             d_dot = dbar - dbar.mean()
             b_dot = bmeans - bmeans.mean(axis=1, keepdims=True)
@@ -394,26 +381,22 @@ def model_confidence_set(L: dict, alpha=0.10, B=2000, block=3, seed=0, eliminati
     Note: the returned `p` is the p-value at which elimination STOPPED, not a calibrated confidence in the set; the
     headline quantity is the surviving set (its size), not `p`. See the module caveats on low power at small T.
 
-    TWO INDEPENDENT MCS ENGINES, NOT ONE TUNED TWO WAYS (round-6 foundation-model-researcher
-    review, 2026-08-27). This is this package's own native MCS -- `identify.identified()`/
-    `mcs_size()` (and `report()`, which calls those) delegate to `arch.bootstrap.MCS` instead, a
-    genuinely different implementation kept deliberately separate as an independent cross-check.
-    Default bootstrap counts differ on purpose (`B=2000` here vs. `reps=500` there) -- they agree
-    once B/reps are matched explicitly. Don't compare their un-matched defaults on the same panel
-    and read a difference as a disagreement about the data; pass matching B=/reps= to each if you
-    need the same verdict from both.
+    TWO INDEPENDENT MCS ENGINES, NOT ONE TUNED TWO WAYS. This is this package's own native MCS --
+    `identify.identified()`/`mcs_size()` (and `report()`, which calls those) delegate to
+    `arch.bootstrap.MCS` instead, a genuinely different implementation kept deliberately separate as
+    an independent cross-check. Default bootstrap counts differ on purpose (`B=2000` here vs.
+    `reps=500` there) -- they agree once B/reps are matched explicitly. Don't compare their un-matched
+    defaults on the same panel and read a difference as a disagreement about the data; pass matching
+    B=/reps= to each if you need the same verdict from both.
 
-    Accepts a `LossPanel` directly (FIXED 2026-09-07, round-4 8-lens PyPI-preflight audit): used to
-    raise `TypeError: 'LossPanel' object is not iterable` at `list(L)` below -- the same bug class
-    already fixed for `identify.identified()`/`mcs_size()` and for `fragility.py`'s
-    per_period_winner/condorcet_winner/condorcet_status the same day. `mcs()` itself (the raw T x K
-    matrix engine this function wraps) is unaffected and unchanged -- it was never meant to accept a
-    LossPanel, only this convenience wrapper is."""
+    Accepts a `LossPanel` directly, as well as a dict {model_name: array(T)}. `mcs()` itself (the raw
+    T x K matrix engine this function wraps) accepts only the raw matrix -- a LossPanel goes through
+    this convenience wrapper."""
     L, w = _unwrap_panel(L, None)
-    # E1 (2026-12-01): the native MCS engine is unweighted. Refuse a loss_panel with NON-uniform weights
+    # The native MCS engine is unweighted. Refuse a loss_panel with NON-uniform weights
     # rather than silently drop them -- computing an unweighted MCS while the panel's pooled champion is
-    # computed WITH those weights is exactly the mismatch that produced a model reported as both
-    # '(champion)' and 'excluded from the MCS'. Mirrors R/mcs.R:270-277 (up$w + .weights_are_uniform);
+    # computed WITH those weights is exactly the mismatch that would report a model as both
+    # '(champion)' and 'excluded from the MCS'. Mirrors R's mcs (up$w + .weights_are_uniform);
     # a raw dict carries no weights (w is None), and uniform weights are a no-op, so both still run.
     from .prop22 import _weights_are_uniform  # local import, matching identify.py's pattern for this helper
     if w is not None and not _weights_are_uniform(np.asarray(w, float)):

@@ -37,7 +37,7 @@ See the package README table. Headline fields: `mcs` (surviving set), `k_star`, 
 
 ## How to report (honesty standard)
 - **Report an MCS block-length sweep**, not a single block — the non-identification count can depend on block
-  length, and **a larger block is not necessarily safer for more-persistent data**: a round-6 simulation
+  length, and **a larger block is not necessarily safer for more-persistent data**: a simulation
   (K=5, T=30, alpha=0.10, rho=0.7 AR(1) loss-differential dependence) found P(true best wrongly excluded) rose from
   11.4% at block=3 to 16.4% at block=12 — the opposite of the intuition that motivated the old advice to size the
   block to the data's persistence. This package does not characterize block length's effect on empirical size
@@ -83,7 +83,7 @@ See the package README table. Headline fields: `mcs` (surviving set), `k_star`, 
   "cannot be distinguished at this sample size," never as "these models are equivalent," and do not lean on it as a
   well-powered negative. Specificity is the property this test genuinely has; sensitivity is not.
 - The MCS elimination step defaults to Hansen-Lunde-Nason's published studentized (e_max) statistic; pass
-  `elimination="raw"` to recover the pre-2026-07-27 raw-mean simplification, which gives identical tied sets on
+  `elimination="raw"` to recover the earlier raw-mean simplification, which gives identical tied sets on
   every one of the 12 curated series in the accompanying study. Cross-checked against an independent MCS
   implementation (`arch`): the identified/non-identified verdict agrees on all 12 series; exact tied-set
   cardinality agrees on 10 of 12 (the two disagreements each differ by exactly one model and remain
@@ -96,7 +96,7 @@ See the package README table. Headline fields: `mcs` (surviving set), `k_star`, 
 - The classical-tier fits underlying the benchmark (chiefly the SARIMA and DHR state-space models) do not converge
   cleanly on every window — the frozen forecasts were generated with a substantial rate of MLE non-convergence
   warnings from `statsmodels`, visible in the committed `*_run.log` files. This affects the crowned model in 4 of
-  the 12 series in the paper's Table 1 (those whose best model is `sarima` or `dhr`). It does not change any
+  the 12 series (those whose best model is `sarima` or `dhr`). It does not change any
   reported number — the forecasts are what they are regardless of the optimizer's convergence flag — but a
   practitioner adapting this pipeline to new data should not assume every fit converges cleanly, and should not
   suppress solver warnings globally without checking them at least once.
@@ -117,24 +117,8 @@ See the package README table. Headline fields: `mcs` (surviving set), `k_star`, 
   truncated observations are accepted with no warning — resolve censoring before computing losses.
 
 ## Reproducibility & citation
-The diagnostics are deterministic given a seed. **For this package specifically**: **CORRECTED
-2026-09-07** (round-4 8-lens PyPI-preflight audit) — this section previously said "the 379-test
-suite," a number that had drifted from CHANGELOG.md's own last-recorded count (465, as of round 10)
-and from the real current count alike, with no CHANGELOG entry at all for the work done between
-them. **CORRECTED AGAIN 2026-09-09** (round-2 stress-review, cross_doc_final lens): 541 had itself
-gone stale after the v1.0.1 doc-sync fixes (commit 146d72b) added two new test-suite meta-checks.
-**CORRECTED A THIRD TIME 2026-09-09** (round-5 stress-review): 543 had itself gone stale after v1.0.3
-added six new regression tests (three for round-5's own new bug fixes, two replacing a pair of
-vacuous near-tie tests an independent review found, and one for the `report()` LEADERBOARD fix).
-**CORRECTED A FOURTH TIME 2026-09-10** (round-6 10-lens pre-publish due-diligence review): 548 had
-itself gone stale after five more regression tests landed for that round's own CLI/resource-
-exhaustion/validation/API-alias fixes (still under the same unpublished `[1.0.3]`, not a new bump).
-**CORRECTED A FIFTH TIME 2026-09-10** (round-7, the final pre-publish review before v1.0.3 actually
-ships): 553 had itself gone stale after three more regression tests landed for that round's own CLI-
-encoding, unpivoted-long-frame-warning, and ragged-array fixes. This is the number that ships with
-v1.0.3 -- no further review round is planned after this one.
-**DRIFT-PROOFED 2026-12-01** (pre-release validation): the five corrections above are evidence that a
-hard pass-count in prose goes stale every review round, so this section no longer quotes one. Run
+The diagnostics are deterministic given a seed. **For this package specifically**: this section does not quote a
+hard pass-count, because a count in prose goes stale as the suite grows. Run
 `pytest tests/` for the current count on your checkout (the full suite passes; some cross-language
 parity tests skip cleanly when the optional `parity/` fixtures are not present, as in a plain PyPI
 install). The suite includes golden-value regression tests locking down `k_star`, MCS survivor sets, and every
@@ -142,29 +126,16 @@ headline statistic against known-correct fixtures, and (as noted above) the MCS 
 independently cross-checked against `arch`'s. There is also a CI matrix
 (`.github/workflows/selection-fragility-test.yml`, at this repo's own root) verifying a clean
 install and full test run across supported Python versions **and** Linux/Windows/macOS on every
-change. **CORRECTED 2026-09-07**: this used to point at `../../.github/workflows/...` — a path that
-only resolves inside the private development monorepo, not from a PyPI download or a clone of this
-package's own standalone repo. A repo-root-relative copy of the same workflow, adapted for
-standalone-repo layout (no monorepo-specific path filters), now ships inside this package itself
-— see that file's own header comment for the full story. `pyproject.toml`'s dependency floors are the earliest numpy/pandas/scipy versions
-with wheels on both the oldest and newest Python this package supports (bumped 2026-08-27; the previous floors
+change. `pyproject.toml`'s dependency floors are the earliest numpy/pandas/scipy versions
+with wheels on both the oldest and newest Python this package supports (the previous floors
 predated `requires-python>=3.10` and had no wheel for Python 3.13) — verified by pinning to exactly those floors and
 running the full suite unchanged. `requirements-lock.txt` additionally pins the exact dependency versions the suite
 was verified against, for anyone who wants a guaranteed-reproducible environment rather than the flexible range.
 
-**For the accompanying paper's own numbers**: every result regenerates from one command (`python reproduce.py` — see
-`REPRODUCE.md` in the paper repo). An earlier draft of this card additionally claimed the paper's frozen inputs are
-SHA-256 pinned in a `FROZEN_INPUTS.md` and verifiable via `python code/gates/frozen_manifest.py --check` — **neither
-file exists in the repository**; this was aspirational text for gate infrastructure that was never built, not a
-description of something that regressed. Removed here rather than left as a dead claim a reader can't verify; the
-input-freezing/hashing story for the paper's own reproduction pipeline remains open work.
-
 Please cite both the accompanying paper and this software. The citation metadata, including the minted DOI,
 lives in **`CITATION.cff`** — check that file for the current version's DOI rather than a number restated here,
 which is exactly the kind of one-fact-in-multiple-files duplication that has already gone stale once before (see
-CHANGELOG.md's `[1.0.1]` entry). As of 2026-10-12, the live deposit is v1.0.4, DOI `10.5281/zenodo.23322466`
-(confirmed directly against the live Zenodo record rather than assumed; v1.0.3's version DOI `10.5281/zenodo.22699905`
-and v1.0.0's `10.5281/zenodo.22652327` remain separately resolvable). This repository's
+CHANGELOG.md's `[1.0.1]` entry). This repository's
 `.zenodo.json` does not exist, and none is needed for an already-minted deposit — `.zenodo.json` is deposit
 *input* metadata used to configure a deposit before it is made and never carries the minted DOI back, so
 `CITATION.cff` — not `.zenodo.json` — remains the file to check. When recording which snapshot produced a specific result, cite the **version** DOI rather than the

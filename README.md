@@ -88,9 +88,9 @@ functions behind each section, and **Core API** for the lower-level `fragility()
 of *models* (K) — measured directly: ~1s at K=100, ~3s at K=200, potentially minutes at K=500+.
 `LossPanel` warns once, at construction time, past K≈100. Large model sweeps (an AutoML search, a
 big hyperparameter grid) are supported, just slow; narrow to a candidate shortlist first if you
-don't need per-model MCS membership on the full set. **Corrected 2026-09-10** (round-6 stress-review):
-this note previously also said "not the number of periods (T)" — false for `report()` once a panel
-is resolved and contains a decisively-separated pair (an everyday shape): PIVOT's k*/concentration
+don't need per-model MCS membership on the full set. `report()` also scales with the number of
+*periods* (T) once a panel is resolved and contains a decisively-separated pair (an everyday shape):
+PIVOT's k*/concentration
 computation is O(T) per opponent per bootstrap subsample and is NOT covered by the K-only warning
 above. Measured at a modest K=20 (under the K>100 threshold, so no warning fires): report() took
 10.8-16.1s at T=20,000 once resolved, 27-29s at T=50,000. `mcs()`'s own bootstrap (called directly,
@@ -210,7 +210,7 @@ documented inline in `report()`'s own docstring.
 | `binding_opponent` / `binding_opponents` | the rival that overtakes the winner with the fewest deletions; the full tied set when several do |
 | `concentration_range` | `(min, max)` of `concentration` across the tied binding opponents — report this, not the point |
 | `plurality_winners` | full set of per-period winners when the plurality is itself tied |
-| `screen` | convenience **screening** flag: degenerate margin, **or** `winner_stability < 0.60`, **or** (`reversal` **and** `k*/T < 0.25`). As of v1.0.4 this is exactly the accompanying paper's Table-1 `Fragile` rule. Still a triage heuristic, not a calibrated verdict — the 0.60 cut is not calibrated; see the callout below. |
+| `screen` | convenience **screening** flag: degenerate margin, **or** `winner_stability < 0.60`, **or** (`reversal` **and** `k*/T < 0.25`). A triage heuristic, not a calibrated verdict — the 0.60 cut is not calibrated; see the callout below. |
 | `fragile` | fragility **relative to chance**: `True` if the margin is degenerate; otherwise `True`/`False` against `benchmark`'s 5th percentile if you pass one, and **`None` (unknown) if you do not**. It is never `False` merely because no benchmark was given. |
 
 > **⚠️ `winner_stability` is NOT calibrated by itself — always compare it to `exchangeable_benchmark()`.**
@@ -224,24 +224,21 @@ documented inline in `report()`'s own docstring.
 >
 > **Reading `k_star`, `screen`, `fragile`, `concentration`:** `k_star == 0` means there is *no strict* pooled winner
 > (a tie) — read the MCS, not "maximally fragile." `screen` is `True` when the margin is degenerate, **or**
-> `winner_stability < 0.60`, **or** (`reversal` **and** `k*/T < 0.25`) — the same fixed rule the accompanying paper
-> uses for its Table-1 `Fragile` column (as of v1.0.4); because the 0.60 cut is *not* calibrated (see above), treat
-> `screen` as a **triage flag, never a finding**.
+> `winner_stability < 0.60`, **or** (`reversal` **and** `k*/T < 0.25`); because the 0.60 cut is *not* calibrated
+> (see above), treat `screen` as a **triage flag, never a finding**.
 > `fragile` is the stricter, calibrated field: `True` only if the margin is degenerate or `winner_stability` falls
 > below *your own* `exchangeable_benchmark(K, T)`'s 5th percentile, and `None` (not `False`) when no benchmark is
 > supplied — see the field table above.
 >
-> **`screen` reproduces the accompanying paper's published `Fragile` column; `fragile` is a different, calibrated
-> field.** As of v1.0.4, `screen` is the paper's own fixed rule exactly — `winner_stability < 0.60 OR (reversal AND
-> k*/T < 0.25)`, with the degenerate-margin guard — so on the paper's own Table 1 (all 12 curated series) `screen`
-> reproduces the published `Fragile` column: **7 of 12**. (Earlier versions used a looser `screen` with a bare
-> `k*/T < 0.25` arm and no `reversal` gate, which flagged 11 of 12; v1.0.4 fixes this.) `fragile` is still *not* the
-> same field: it is calibrated, comparing `winner_stability` to *your own* `exchangeable_benchmark(K, T)`'s 5th
-> percentile, so `screen` and `fragile` are not interchangeable.
+> **`screen` is a triage flag; `fragile` is a different, calibrated field.** `screen` applies a fixed rule —
+> `winner_stability < 0.60 OR (reversal AND k*/T < 0.25)`, with the degenerate-margin guard. Because the 0.60 cut is
+> not calibrated, treat `screen` as triage only. `fragile` is *not* the same field: it is calibrated, comparing
+> `winner_stability` to *your own* `exchangeable_benchmark(K, T)`'s 5th percentile, so `screen` and `fragile` are not
+> interchangeable.
 > `fragile` cannot silently miss a genuine tie: an exact tie is a degenerate margin and always returns
 > `fragile == True`, never `False`. `concentration` is `nan` when there is no strict winner.
 >
-> **`winner_stability` can be `nan`, and that is informative.** When every model's loss is identical to floating point, `degenerate_margin` is `True` and `winner_stability` is `nan` rather than `1.0`. Earlier versions returned `1.0` here, which read as "maximally stable" for a decision that is in fact undefined — the resampled winner never changes only because there is nothing to change. `fragile` is `True` in this case. Guard with `math.isnan(...)` before comparing `winner_stability` to a threshold.
+> **`winner_stability` can be `nan`, and that is informative.** When every model's loss is identical to floating point, `degenerate_margin` is `True` and `winner_stability` is `nan` rather than `1.0` — `nan` correctly flags that the decision is undefined (the resampled winner never changes only because there is nothing to change), where `1.0` would read as "maximally stable." `fragile` is `True` in this case. Guard with `math.isnan(...)` before comparing `winner_stability` to a threshold.
 >
 > **`concentration` is opponent-specific.** It is measured against the *binding* opponent and is therefore the largest value across rivals. Where several opponents tie at the minimum k\*, use `concentration_range` and report an interval: on the accompanying study's own curated panel, one cell (HOUST, MASE) is `9.33` against its most concentrated tied opponent and `1.29` against its least.
 
@@ -267,16 +264,13 @@ documented inline in `report()`'s own docstring.
   estimate at this budget ran as high as 1.25%), is **0.96%** (1.02% under the raw elimination
   rule); sensitivity at small edges is the weak side.
 
-  **These figures correct an earlier version of this README**, which reported 0.00 at 2%, 5% and 10%. Those came from
-  a superseded simulation that re-centred every model to an equal pooled mean before injecting the edge, which made one
-  high-variance benchmark impossible to eliminate. They understated this package's capability and must not be quoted.
-  Part of the remaining shortfall is arithmetic rather than resolution: restricted to trials where the planted edge
+  Part of the shortfall is arithmetic rather than resolution: restricted to trials where the planted edge
   actually makes the focal model the pooled best, detection at a 10% edge is **0.85**. See `EVALUATION_CARD.md`
   for the full table.
 - **`|MCS|` is the headline, not the p-value.** The second return value of `model_confidence_set` / `mcs` is
   `p_at_stop` (the p-value at which elimination halted), **not** a calibrated confidence in the set.
-- **Report a block-length sweep** for the MCS, and don't assume a larger block is safer for more-persistent data. A
-  round-6 review (2026-08-27) found the opposite in simulation: at realistic AR(1) loss-differential dependence
+- **Report a block-length sweep** for the MCS, and don't assume a larger block is safer for more-persistent data. In
+  simulation the opposite holds: at realistic AR(1) loss-differential dependence
   (rho=0.7), P(true best wrongly excluded) went from 11.4% at block=3 to 16.4% at block=12 — a bigger block made
   size *worse*. Block length's effect on empirical size under real serial dependence isn't well-characterized by
   this package; validate it against your own data (see `mcs()`'s docstring) and show the sweep rather than a single
@@ -318,7 +312,7 @@ the rules), two concrete gaming vectors are real and confirmed, not hypothetical
   of seeds and reports only the favorable one can flip the headline verdict roughly 1 time in 3 (this engine) to
   1 time in 8 (the cross-check engine) with **no data manipulation at all**. `winner_stability()` is NOT exploitable
   this way (it stayed within 0.933–0.960 across the same seed sweep) — only the MCS/identification layer is.
-  `report()` has a `seed=` argument (default 0, matching its prior hardcoded behavior) precisely so a caller CAN
+  `report()` has a `seed=` argument (default 0) precisely so a caller CAN
   check this -- call `report(panel, seed=...)`/`mcs()`/`identified()` across a few different seeds yourself near a
   borderline `alpha` if this matters for your use case, rather than trusting one fixed-seed call.
 
@@ -488,7 +482,7 @@ R package's `?mcs` docs), which can legitimately produce different p-values near
 
 If you use `selection-fragility`, please cite **both** the accompanying paper and this software. Machine-readable
 metadata is in `CITATION.cff`, and the evaluation card — what the diagnostics do and where they should not be
-trusted — is in `EVALUATION_CARD.md`. **CORRECTED 2026-09-07** (round-4 8-lens PyPI-preflight audit): neither file
+trusted — is in `EVALUATION_CARD.md`. Neither file
 ships inside a normal `pip install` (only the wheel's Python modules ship; docs like these live in the sdist and
 the source repo, not the installed package itself) — a plain `pip install selection-fragility` will not have a
 local copy of either. Read them at the package's

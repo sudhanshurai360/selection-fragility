@@ -1,7 +1,7 @@
-"""Exact summation primitives (parity/PARITY.md section 8.7.1-8.7.2).
+"""Exact summation primitives.
 
-`_xsum(x)` returns S(x) of PARITY.md 8.7.1: the correctly rounded (round-half-even) value of the exact sum
-of the doubles `x`, except on the rescaled path (unreachable under E21), where it is S(x * 2^-64) * 2^64. The
+`_xsum(x)` returns S(x): the correctly rounded (round-half-even) value of the exact sum
+of the doubles `x`, except on the rescaled path (unreachable), where it is S(x * 2^-64) * 2^64. The
 result is unique, so the R package's `.xsum()` returns the same bits. Nothing here is public API.
 """
 import math
@@ -10,7 +10,7 @@ import numpy as np
 
 # Number of pass totals formed by the last _xsum call made from outside _xsum (0 for the math.fsum branch
 # and for empty, all-zero or non-finite input). Read it as a module attribute: tests use it to check that
-# the certified early exit runs on the normative schedule (8.7.5).
+# the certified early exit runs on the normative schedule.
 _XSUM_PASSES = 0
 
 _P2_64 = float.fromhex("0x1p64")
@@ -19,7 +19,7 @@ _FSUM_BELOW = 256  # Python uses math.fsum below this length; both branches retu
 
 
 class SelectionFragilityInternalError(RuntimeError):
-    """Raised for broken internal invariants; never for user input (8.7.2)."""
+    """Raised for broken internal invariants; never for user input."""
 
 
 def _internal_error(msg):
@@ -118,7 +118,7 @@ def _xsum_inner(x, branch):
     if m == 0.0:
         return 0.0, 0
     a = (n + 1).bit_length()
-    if a + _ceil_log2(m) > 1022:  # rescale trigger (8.1): sum x * 2^-64, then multiply by 2^64
+    if a + _ceil_log2(m) > 1022:  # rescale trigger: sum x * 2^-64, then multiply by 2^64
         with np.errstate(under="ignore"):  # scaling down may underflow tiny elements, silently as in R,
             scaled = x * _P2_M64          # whatever the caller's np.seterr (the only NumPy op here that can)
         s, k = _xsum_inner(scaled, branch)
@@ -154,14 +154,14 @@ def _xsum(x, *, _branch=None):
 
 
 # ---------------------------------------------------------------------------------------------------------
-# The other primitives (PARITY.md 8.1 and 8.7.3). Internal: callers pass validated, finite data. Each sum is
-# S, so the R twins in R/exact.R return the same bits. `_branch` is passed to every S call (tests only).
+# The other primitives. Internal: callers pass validated, finite data. Each sum is
+# S, so the R twins return the same bits. `_branch` is passed to every S call (tests only).
 
 _ZERO_WEIGHTS_MSG = "weights are all zero; at least one period must carry positive weight."
 
 
 def _scale_weights(w):
-    """u = w * 2^(1-e), e the exponent of max|w|, so max u is in [1, 2) and unit weights are unchanged (H2).
+    """u = w * 2^(1-e), e the exponent of max|w|, so max u is in [1, 2) and unit weights are unchanged.
     One multiply when 1 - e <= 1023, else two (2^1023, then the rest). All-zero weights raise the existing
     user-facing ValueError."""
     w = np.asarray(w, dtype=float)
@@ -191,12 +191,12 @@ def _xwmean(x, u, su, *, _branch=None):
 
 
 def _xvar(x, *, _branch=None):
-    """Sample variance, corrected two-pass (8.1): +Inf if S(d * d) is +Inf, else
+    """Sample variance, corrected two-pass: +Inf if S(d * d) is +Inf, else
     max(0, S(d * d) - S(d) * S(d) / n) / (n - 1), d = x - mean(x); n >= 2. The floor is written
     `v if v > 0 else 0.0` (R: `if (isTRUE(v > 0)) v else 0`), so in both languages a -0.0 or a NaN floors to +0.0."""
     x = np.asarray(x, dtype=float)
     n = x.size
-    with np.errstate(over="ignore", under="ignore", invalid="ignore"):  # 8.1's rules, silently as in R
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):  # the defined rules, silently as in R
         d = x - _xmean(x, _branch=_branch)
         dd = d * d
     ss = _xsum(dd, _branch=_branch)

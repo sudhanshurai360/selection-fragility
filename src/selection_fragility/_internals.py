@@ -7,12 +7,11 @@ import X` lines rebinds the package attribute `selection_fragility.X` to the re-
 function/class, shadowing the actual SUBMODULE that was at that attribute path a moment
 earlier. `import selection_fragility.mcs as m; m._block_idx` therefore fails with a confusing
 `AttributeError: 'function' object has no attribute '_block_idx'` -- `m` is the `mcs()`
-function, not the `mcs` module. Found in round-5 review (2026-08-27) while testing whether a
-contributor could reach package internals to build an extension.
+function, not the `mcs` module.
 
 This is deliberate, unchanged public-API behavior (`from selection_fragility import mcs` must
-keep returning the function for existing users) -- not something to "fix" by breaking v1.0's
-API on the eve of release. This module is the fix for CONTRIBUTORS instead: a stable, explicit,
+keep returning the function for existing users) -- not something to "fix" by breaking the public
+API. This module is the fix for CONTRIBUTORS instead: a stable, explicit,
 documented path to the real submodule objects (and their private helpers) that never shadows.
 
 Usage, instead of the confusing `import selection_fragility.mcs as m`:

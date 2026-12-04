@@ -6,15 +6,13 @@ import sys
 from .panel import LossPanel
 from .compare import compare
 def main(argv=None):
-    # FIXED 2026-09-10 (round-7 final pre-publish review, cross_platform_encoding lens): with no
-    # encoding safeguard, a model/label name containing characters outside stdout's codepage (CJK,
-    # emoji -- not just accented Latin, which encodes fine under cp1252) crashed with an unhandled
-    # UnicodeEncodeError whenever stdout isn't UTF-8, the DEFAULT on Windows once output is
-    # redirected/piped -- exactly the CI-capture scenario this CLI exists for. That crash exited 1
-    # with a raw traceback, indistinguishable from the internal-bug case the round-2/round-6 fixes
-    # specifically eliminated for every other failure path. reconfigure(errors=...) degrades to a
-    # readable escaped form instead of crashing; guarded by hasattr since not every stdout-like
-    # object supports it (e.g. under pytest's capture).
+    # Without an encoding safeguard, a model/label name containing characters outside stdout's
+    # codepage (CJK, emoji -- not just accented Latin, which encodes fine under cp1252) crashes with an
+    # unhandled UnicodeEncodeError whenever stdout isn't UTF-8, the DEFAULT on Windows once output is
+    # redirected/piped -- exactly the CI-capture scenario this CLI exists for. That crash exits 1
+    # with a raw traceback, indistinguishable from the internal-bug case eliminated for every other
+    # failure path. reconfigure(errors=...) degrades to a readable escaped form instead of crashing;
+    # guarded by hasattr since not every stdout-like object supports it (e.g. under pytest's capture).
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="backslashreplace")
     parser = argparse.ArgumentParser(prog="selection_fragility")
@@ -27,24 +25,22 @@ def main(argv=None):
                             help="exit 1 when the report recommends action (.act=True); exit 0 otherwise")
     args = parser.parse_args(argv)
     if args.command == "compare":
-        # FIXED 2026-08-26 (round-2 review, "does it deliver on its promises" lens): CHANGELOG.md
-        # already claimed "every CLI error path... exits 2", but nothing here ever caught anything --
-        # a missing/malformed file surfaced as a raw Python traceback at exit 1 (Python's default for
-        # an unhandled exception), indistinguishable from a genuine internal bug. Catch only the
-        # user-input-class failures LossPanel.load()/compare() are documented to raise for bad data
-        # (a missing file, corrupt/non-LossPanel JSON, or a real data problem like a mismatched model
-        # set) and exit 2 with a clean one-line message; anything else (a real programming error) is
-        # deliberately left to propagate as an uncaught exception so it isn't mistaken for bad input.
+        # CHANGELOG.md documents that "every CLI error path... exits 2". Without catching anything
+        # here, a missing/malformed file would surface as a raw Python traceback at exit 1 (Python's
+        # default for an unhandled exception), indistinguishable from a genuine internal bug. Catch
+        # only the user-input-class failures LossPanel.load()/compare() are documented to raise for bad
+        # data (a missing file, corrupt/non-LossPanel JSON, or a real data problem like a mismatched
+        # model set) and exit 2 with a clean one-line message; anything else (a real programming error)
+        # is deliberately left to propagate as an uncaught exception so it isn't mistaken for bad input.
         #
-        # WIDENED 2026-09-10 (round-6 stress-review, cli_end_to_end lens): the fix above only caught
-        # FileNotFoundError, not its OSError siblings -- pointing `compare` at a directory (a very
-        # plausible path mistake) raised IsADirectoryError, and an unreadable file (plausible under a
-        # CI runner's restrictive permissions) raised PermissionError, both as a raw traceback at
-        # exit 1 -- the SAME exit code --exit-code uses to mean "champion changed, act on it,"
-        # exactly the ambiguity this whole except-block exists to eliminate. FileNotFoundError is
-        # itself an OSError subclass, so catching OSError directly covers every everyday file-access
-        # failure from the bare open() inside LossPanel.load() without narrowing anything already
-        # caught.
+        # Catching OSError (not just FileNotFoundError) covers its siblings too -- pointing `compare`
+        # at a directory (a very plausible path mistake) raises IsADirectoryError, and an unreadable
+        # file (plausible under a CI runner's restrictive permissions) raises PermissionError, both as
+        # a raw traceback at exit 1 -- the SAME exit code --exit-code uses to mean "champion changed,
+        # act on it," exactly the ambiguity this whole except-block exists to eliminate.
+        # FileNotFoundError is itself an OSError subclass, so catching OSError directly covers every
+        # everyday file-access failure from the bare open() inside LossPanel.load() without narrowing
+        # anything already caught.
         try:
             prev = LossPanel.load(args.previous)
             curr = LossPanel.load(args.current)
